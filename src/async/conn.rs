@@ -117,12 +117,11 @@ impl AsyncConn {
         rust_future_into_py(py, async move {
             let guard = inner.lock().await;
             let conn = guard.as_ref().ok_or(Error::ConnectionClosedError)?;
-            for (key, value) in conn.server_params() {
-                if key == "server_version" {
-                    return Ok(value.clone());
-                }
-            }
-            Ok(String::new())
+            Ok(conn
+                .server_params()
+                .server_version
+                .clone()
+                .unwrap_or_default())
         })
     }
 

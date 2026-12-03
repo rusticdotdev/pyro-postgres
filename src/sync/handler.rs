@@ -3,6 +3,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use zero_postgres::Result;
+use zero_postgres::conversion::TypeRegistry;
 use zero_postgres::handler::{ExtendedHandler, SimpleHandler};
 use zero_postgres::protocol::backend::query::{CommandComplete, DataRow, RowDescription};
 
@@ -35,7 +36,12 @@ impl<'py> TupleHandler<'py> {
 }
 
 impl SimpleHandler for TupleHandler<'_> {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         let fields = cols.fields();
         let tuple = PyTupleBuilder::new(self.py, fields.len());
 
@@ -63,7 +69,12 @@ impl SimpleHandler for TupleHandler<'_> {
 }
 
 impl ExtendedHandler for TupleHandler<'_> {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         let fields = cols.fields();
         let tuple = PyTupleBuilder::new(self.py, fields.len());
 
@@ -116,7 +127,12 @@ impl<'py> DictHandler<'py> {
 }
 
 impl SimpleHandler for DictHandler<'_> {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         let dict = PyDict::new(self.py);
 
         for (field, value) in cols.iter().zip(row.iter()) {
@@ -144,7 +160,12 @@ impl SimpleHandler for DictHandler<'_> {
 }
 
 impl ExtendedHandler for DictHandler<'_> {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         let dict = PyDict::new(self.py);
 
         for (field, value) in cols.iter().zip(row.iter()) {
@@ -178,7 +199,12 @@ pub struct DropHandler {
 }
 
 impl SimpleHandler for DropHandler {
-    fn row(&mut self, _cols: RowDescription<'_>, _row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -189,7 +215,12 @@ impl SimpleHandler for DropHandler {
 }
 
 impl ExtendedHandler for DropHandler {
-    fn row(&mut self, _cols: RowDescription<'_>, _row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         Ok(())
     }
 

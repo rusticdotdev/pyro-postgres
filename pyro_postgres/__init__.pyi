@@ -77,12 +77,12 @@ class Opts:
         """Set the application name to report to the server."""
         ...
 
-    def ssl_mode(self, mode: str) -> "Opts":
+    def tls_mode(self, mode: str) -> "Opts":
         """
-        Set the SSL mode for the connection.
+        Set the TLS mode for the connection.
 
         Args:
-            mode: One of "disable", "prefer", "require".
+            mode: One of "insecure", "pki", "channel-binding", "hardened".
         """
         ...
 

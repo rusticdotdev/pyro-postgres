@@ -129,17 +129,17 @@ class TestSyncOpts:
         assert result[0] == "test_app"
         conn.close()
 
-    def test_opts_ssl_mode_disable(self):
-        """Test setting SSL mode to disable."""
-        opts = Opts(get_test_db_url()).ssl_mode("disable")
+    def test_opts_tls_mode_insecure(self):
+        """Test setting TLS mode to insecure."""
+        opts = Opts(get_test_db_url()).tls_mode("insecure")
         conn = Conn(opts)
         conn.ping()
         conn.close()
 
-    def test_opts_invalid_ssl_mode(self):
-        """Test invalid SSL mode raises error."""
+    def test_opts_invalid_tls_mode(self):
+        """Test invalid TLS mode raises error."""
         with pytest.raises(IncorrectApiUsageError):
-            Opts(get_test_db_url()).ssl_mode("invalid")
+            Opts(get_test_db_url()).tls_mode("invalid")
 
     def test_opts_upgrade_to_unix_socket(self):
         """Test upgrade_to_unix_socket option."""

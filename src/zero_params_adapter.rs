@@ -1,7 +1,7 @@
 //! Adapter to convert Python parameter values to `PostgreSQL` wire format.
 
 use time::{Date, Month, Time};
-use zero_postgres::conversion::ToParams;
+use zero_postgres::conversion::{ToParams, TypeRegistry};
 use zero_postgres::protocol::types::{Oid, oid};
 
 use crate::params::Params;
@@ -23,11 +23,16 @@ impl ToParams for ParamsAdapter<'_> {
         self.params.0.len()
     }
 
-    fn natural_oids(&self) -> Vec<Oid> {
-        self.params.0.iter().map(natural_oid).collect()
+    fn natural_oids(&self, _types: &TypeRegistry) -> zero_postgres::Result<Vec<Oid>> {
+        Ok(self.params.0.iter().map(natural_oid).collect())
     }
 
-    fn encode(&self, target_oids: &[Oid], buf: &mut Vec<u8>) -> zero_postgres::Result<()> {
+    fn encode(
+        &self,
+        target_oids: &[Oid],
+        buf: &mut Vec<u8>,
+        _types: &TypeRegistry,
+    ) -> zero_postgres::Result<()> {
         for (value, &target_oid) in self.params.0.iter().zip(target_oids.iter()) {
             encode_value(value, target_oid, buf)?;
         }

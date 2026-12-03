@@ -424,13 +424,11 @@ impl SyncConn {
     fn server_version(&self) -> PyroResult<String> {
         let guard = self.inner.lock();
         let conn = guard.as_ref().ok_or(Error::ConnectionClosedError)?;
-        // Find server_version in params
-        for (key, value) in conn.server_params() {
-            if key == "server_version" {
-                return Ok(value.clone());
-            }
-        }
-        Ok(String::new())
+        Ok(conn
+            .server_params()
+            .server_version
+            .clone()
+            .unwrap_or_default())
     }
 
     pub fn query_drop_internal(&self, query: String) -> PyroResult<()> {

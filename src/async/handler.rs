@@ -6,6 +6,7 @@
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
 use zero_postgres::Result;
+use zero_postgres::conversion::TypeRegistry;
 use zero_postgres::handler::{ExtendedHandler, SimpleHandler};
 use zero_postgres::protocol::backend::query::{CommandComplete, DataRow, RowDescription};
 
@@ -78,7 +79,12 @@ impl TupleHandler {
 }
 
 impl SimpleHandler for TupleHandler {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         self.format = DataFormat::Text;
         let fields = cols.fields();
         let mut columns = Vec::with_capacity(fields.len());
@@ -100,7 +106,12 @@ impl SimpleHandler for TupleHandler {
 }
 
 impl ExtendedHandler for TupleHandler {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         self.format = DataFormat::Binary;
         let fields = cols.fields();
         let mut columns = Vec::with_capacity(fields.len());
@@ -173,7 +184,12 @@ impl DictHandler {
 }
 
 impl SimpleHandler for DictHandler {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         self.format = DataFormat::Text;
         let fields = cols.fields();
         let mut columns = Vec::with_capacity(fields.len());
@@ -195,7 +211,12 @@ impl SimpleHandler for DictHandler {
 }
 
 impl ExtendedHandler for DictHandler {
-    fn row(&mut self, cols: RowDescription<'_>, row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        cols: RowDescription<'_>,
+        row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         self.format = DataFormat::Binary;
         let fields = cols.fields();
         let mut columns = Vec::with_capacity(fields.len());
@@ -223,7 +244,12 @@ pub struct DropHandler {
 }
 
 impl SimpleHandler for DropHandler {
-    fn row(&mut self, _cols: RowDescription<'_>, _row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -234,7 +260,12 @@ impl SimpleHandler for DropHandler {
 }
 
 impl ExtendedHandler for DropHandler {
-    fn row(&mut self, _cols: RowDescription<'_>, _row: DataRow<'_>) -> Result<()> {
+    fn row(
+        &mut self,
+        _cols: RowDescription<'_>,
+        _row: DataRow<'_>,
+        _types: &TypeRegistry,
+    ) -> Result<()> {
         Ok(())
     }
 

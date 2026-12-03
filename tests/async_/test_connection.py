@@ -150,9 +150,9 @@ class TestAsyncOpts:
         await conn.close()
 
     @pytest.mark.asyncio
-    async def test_opts_ssl_mode_disable(self):
-        """Test setting SSL mode to disable."""
-        opts = Opts(get_test_db_url()).ssl_mode("disable")
+    async def test_opts_tls_mode_insecure(self):
+        """Test setting TLS mode to insecure."""
+        opts = Opts(get_test_db_url()).tls_mode("insecure")
         conn = await Conn.new(opts)
         await conn.ping()
         await conn.close()

@@ -117,18 +117,19 @@ impl Opts {
         self_
     }
 
-    /// Set the SSL mode for the connection.
+    /// Set the TLS mode for the connection.
     ///
     /// # Arguments
-    /// * `mode` - One of: "disable", "prefer", "require"
-    fn ssl_mode(mut self_: PyRefMut<'_, Self>, mode: String) -> PyroResult<PyRefMut<'_, Self>> {
+    /// * `mode` - One of: "insecure", "pki", "channel-binding", "hardened"
+    fn tls_mode(mut self_: PyRefMut<'_, Self>, mode: String) -> PyroResult<PyRefMut<'_, Self>> {
         self_.inner.tls_mode = match mode.as_str() {
-            "disable" => zero_postgres::TlsMode::Disable,
-            "prefer" => zero_postgres::TlsMode::Prefer,
-            "require" => zero_postgres::TlsMode::Require,
+            "insecure" => zero_postgres::TlsMode::Insecure,
+            "pki" => zero_postgres::TlsMode::Pki,
+            "channel-binding" => zero_postgres::TlsMode::ChannelBinding,
+            "hardened" => zero_postgres::TlsMode::Hardened,
             _ => {
                 return Err(Error::IncorrectApiUsageError(
-                    "Invalid ssl_mode. Use: disable, prefer, require",
+                    "Invalid tls_mode. Use: insecure, pki, channel-binding, hardened",
                 ));
             }
         };
