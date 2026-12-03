@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyString};
+use pyo3::types::{PyBytes, PyRange, PyString};
 use time::Date;
 
 use crate::py_imports::{
@@ -39,6 +39,14 @@ pub const OID_JSONB: u32 = 3802;
 pub const OID_CHAR: u32 = 18;
 pub const OID_BPCHAR: u32 = 1042;
 pub const OID_NAME: u32 = 19;
+pub const OID_INT4RANGE: u32 = 3904;
+pub const OID_INT8RANGE: u32 = 3926;
+
+const RANGE_EMPTY: u8 = 0x01;
+const RANGE_LB_INC: u8 = 0x02;
+const RANGE_UB_INC: u8 = 0x04;
+const RANGE_LB_INF: u8 = 0x08;
+const RANGE_UB_INF: u8 = 0x10;
 
 /// Decode a text-format `PostgreSQL` value to a Python object.
 ///
@@ -144,6 +152,11 @@ pub fn decode_text_to_python(py: Python<'_>, oid: u32, bytes: &[u8]) -> PyResult
             let uuid_class = get_uuid_class(py)?;
             let uuid = uuid_class.call1((s,))?;
             uuid.into_py_any(py)
+        }
+
+        OID_INT4RANGE | OID_INT8RANGE => {
+            let (start, stop) = parse_int_range(s)?;
+            new_range(py, start, stop)
         }
 
         OID_JSON | OID_JSONB => {
@@ -310,6 +323,11 @@ pub fn decode_binary_to_python(py: Python<'_>, oid: u32, bytes: &[u8]) -> PyResu
             uuid.into_py_any(py)
         }
 
+        OID_INT4RANGE | OID_INT8RANGE => {
+            let (start, stop) = decode_int_range_binary(bytes)?;
+            new_range(py, start, stop)
+        }
+
         OID_JSON | OID_JSONB => {
             // JSONB has a version byte prefix
             let data = if oid == OID_JSONB && !bytes.is_empty() {
@@ -374,6 +392,95 @@ fn decode_bytea_text(s: &str) -> PyResult<Vec<u8>> {
         }
         Ok(result)
     }
+}
+
+fn new_range(py: Python<'_>, start: i64, stop: i64) -> PyResult<Py<PyAny>> {
+    let start = isize::try_from(start)
+        .map_err(|e| pyo3::exceptions::PyOverflowError::new_err(e.to_string()))?;
+    let stop = isize::try_from(stop)
+        .map_err(|e| pyo3::exceptions::PyOverflowError::new_err(e.to_string()))?;
+    Ok(PyRange::new(py, start, stop)?.into_any().unbind())
+}
+
+fn unbounded_range_error() -> PyErr {
+    pyo3::exceptions::PyValueError::new_err("unbounded range cannot be converted to Python range")
+}
+
+fn half_open_bounds(
+    lower: i64,
+    lower_inclusive: bool,
+    upper: i64,
+    upper_inclusive: bool,
+) -> PyResult<(i64, i64)> {
+    let overflow = || pyo3::exceptions::PyOverflowError::new_err("range bound overflows int64");
+    let start = if lower_inclusive {
+        lower
+    } else {
+        lower.checked_add(1).ok_or_else(overflow)?
+    };
+    let stop = if upper_inclusive {
+        upper.checked_add(1).ok_or_else(overflow)?
+    } else {
+        upper
+    };
+    Ok((start, stop))
+}
+
+fn parse_int_range(s: &str) -> PyResult<(i64, i64)> {
+    if s == "empty" {
+        return Ok((0, 0));
+    }
+    let invalid = || pyo3::exceptions::PyValueError::new_err(format!("Invalid range format: {s}"));
+    let mut chars = s.chars();
+    let lower_inclusive = match chars.next() {
+        Some('[') => true,
+        Some('(') => false,
+        _ => return Err(invalid()),
+    };
+    let upper_inclusive = match chars.next_back() {
+        Some(']') => true,
+        Some(')') => false,
+        _ => return Err(invalid()),
+    };
+    let (lower, upper) = chars.as_str().split_once(',').ok_or_else(invalid)?;
+    if lower.is_empty() || upper.is_empty() {
+        return Err(unbounded_range_error());
+    }
+    let lower: i64 = lower.parse()?;
+    let upper: i64 = upper.parse()?;
+    half_open_bounds(lower, lower_inclusive, upper, upper_inclusive)
+}
+
+fn decode_int_range_binary(bytes: &[u8]) -> PyResult<(i64, i64)> {
+    let invalid = || pyo3::exceptions::PyValueError::new_err("Invalid range binary data");
+    let (&flags, mut rest) = bytes.split_first().ok_or_else(invalid)?;
+    if flags & RANGE_EMPTY != 0 {
+        return Ok((0, 0));
+    }
+    if flags & (RANGE_LB_INF | RANGE_UB_INF) != 0 {
+        return Err(unbounded_range_error());
+    }
+    let mut bounds = [0_i64; 2];
+    for bound in &mut bounds {
+        let (len, after_len) = rest.split_first_chunk::<4>().ok_or_else(invalid)?;
+        let len = usize::try_from(i32::from_be_bytes(*len)).map_err(|_unhelpful_err| invalid())?;
+        let (value, after_value) = after_len.split_at_checked(len).ok_or_else(invalid)?;
+        *bound = match value.len() {
+            4 => i64::from(i32::from_be_bytes(
+                value.try_into().map_err(|_unhelpful_err| invalid())?,
+            )),
+            8 => i64::from_be_bytes(value.try_into().map_err(|_unhelpful_err| invalid())?),
+            _ => return Err(invalid()),
+        };
+        rest = after_value;
+    }
+    let [lower, upper] = bounds;
+    half_open_bounds(
+        lower,
+        flags & RANGE_LB_INC != 0,
+        upper,
+        flags & RANGE_UB_INC != 0,
+    )
 }
 
 /// Parse `PostgreSQL` text date format: YYYY-MM-DD

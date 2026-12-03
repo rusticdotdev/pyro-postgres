@@ -126,6 +126,8 @@ pub enum Value {
 
     /// Decimal/Numeric data (stored as string for lossless encoding)
     Decimal(PyBackedStr),
+
+    Range(i64, i64),
 }
 
 impl FromPyObject<'_, '_> for Value {
@@ -252,6 +254,18 @@ impl FromPyObject<'_, '_> for Value {
                 // uuid.UUID - get the 128-bit integer value
                 let int_val = obj.getattr("int")?.extract::<u128>()?;
                 Ok(Value::Uuid(int_val))
+            }
+
+            "range" => {
+                let step = obj.getattr("step")?.extract::<i64>()?;
+                if step != 1 {
+                    return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+                        "range with step {step} cannot be encoded as a PostgreSQL range"
+                    )));
+                }
+                let start = obj.getattr("start")?.extract::<i64>()?;
+                let stop = obj.getattr("stop")?.extract::<i64>()?;
+                Ok(Value::Range(start, stop))
             }
 
             "Json" => {

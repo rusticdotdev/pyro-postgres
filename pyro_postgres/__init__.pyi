@@ -126,6 +126,7 @@ type Value = (
     | datetime.timedelta
     | decimal.Decimal
     | uuid.UUID
+    | range
 )
 
 """

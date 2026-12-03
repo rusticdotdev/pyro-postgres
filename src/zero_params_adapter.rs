@@ -58,6 +58,7 @@ fn natural_oid(value: &Value) -> Oid {
         Value::Json(_) => oid::JSON,
         Value::Jsonb(_) => oid::JSONB,
         Value::Decimal(_) => oid::NUMERIC,
+        Value::Range(_, _) => oid::INT8RANGE,
     }
 }
 
@@ -138,6 +139,8 @@ fn encode_value(value: &Value, target_oid: Oid, buf: &mut Vec<u8>) -> zero_postg
         Value::Jsonb(s) => encode_jsonb(s, target_oid, buf),
 
         Value::Decimal(s) => encode_decimal(s.as_ref(), target_oid, buf),
+
+        Value::Range(start, stop) => encode_range(*start, *stop, target_oid, buf),
     }
 }
 
@@ -352,6 +355,59 @@ fn encode_decimal(s: &str, target_oid: Oid, buf: &mut Vec<u8>) -> zero_postgres:
             target_oid,
         )),
     }
+}
+
+const RANGE_EMPTY: u8 = 0x01;
+const RANGE_LB_INC: u8 = 0x02;
+
+fn encode_range(
+    start: i64,
+    stop: i64,
+    target_oid: Oid,
+    buf: &mut Vec<u8>,
+) -> zero_postgres::Result<()> {
+    if start >= stop {
+        return match target_oid {
+            oid::INT4RANGE | oid::INT8RANGE | 0 => {
+                buf.extend_from_slice(&1_i32.to_be_bytes());
+                buf.push(RANGE_EMPTY);
+                Ok(())
+            }
+            _ => Err(zero_postgres::Error::type_mismatch(
+                oid::INT8RANGE,
+                target_oid,
+            )),
+        };
+    }
+    match target_oid {
+        oid::INT4RANGE => {
+            let start = i32::try_from(start)
+                .map_err(|_unhelpful_err| zero_postgres::Error::overflow("i64", "INT4RANGE"))?;
+            let stop = i32::try_from(stop)
+                .map_err(|_unhelpful_err| zero_postgres::Error::overflow("i64", "INT4RANGE"))?;
+            buf.extend_from_slice(&17_i32.to_be_bytes());
+            buf.push(RANGE_LB_INC);
+            for bound in [start, stop] {
+                buf.extend_from_slice(&4_i32.to_be_bytes());
+                buf.extend_from_slice(&bound.to_be_bytes());
+            }
+        }
+        oid::INT8RANGE | 0 => {
+            buf.extend_from_slice(&25_i32.to_be_bytes());
+            buf.push(RANGE_LB_INC);
+            for bound in [start, stop] {
+                buf.extend_from_slice(&8_i32.to_be_bytes());
+                buf.extend_from_slice(&bound.to_be_bytes());
+            }
+        }
+        _ => {
+            return Err(zero_postgres::Error::type_mismatch(
+                oid::INT8RANGE,
+                target_oid,
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// PostgreSQL epoch (2000-01-01)

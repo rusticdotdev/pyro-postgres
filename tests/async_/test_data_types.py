@@ -7,6 +7,7 @@ from uuid import UUID
 import pytest
 
 from pyro_postgres.async_ import Conn
+from pyro_postgres.error import PostgresError, PythonObjectCreationError
 
 from ..conftest import get_test_db_url
 
@@ -452,4 +453,160 @@ class TestAsyncSpecialValues:
         conn = await Conn.new(get_test_db_url())
         result = await conn.query_first("SELECT 'pg_catalog'::name")
         assert result[0] == "pg_catalog"
+        await conn.close()
+
+
+class TestAsyncRangeTypes:
+    """Test async int4range/int8range handling."""
+
+    @pytest.mark.asyncio
+    async def test_int8range_param(self):
+        """Test range as int8range parameter."""
+        conn = await Conn.new(get_test_db_url())
+        result = await conn.exec_first("SELECT $1::int8range", (range(1, 10),))
+        assert result[0] == range(1, 10)
+        result = await conn.exec_first(
+            "SELECT $1::int8range", (range(-(2**63), 2**63 - 1),)
+        )
+        assert result[0] == range(-(2**63), 2**63 - 1)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_int4range_param(self):
+        """Test range as int4range parameter."""
+        conn = await Conn.new(get_test_db_url())
+        result = await conn.exec_first("SELECT $1::int4range", (range(1, 10),))
+        assert result[0] == range(1, 10)
+        result = await conn.exec_first(
+            "SELECT $1::int4range", (range(-(2**31), 2**31 - 1),)
+        )
+        assert result[0] == range(-(2**31), 2**31 - 1)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_empty_range_param(self):
+        """Test range with start >= stop as empty range parameter."""
+        conn = await Conn.new(get_test_db_url())
+        for cast in ("int4range", "int8range"):
+            for value in (range(5, 1), range(3, 3)):
+                result = await conn.exec_first(
+                    f"SELECT isempty($1::{cast}), $1::{cast}", (value,)
+                )
+                assert result[0] is True
+                assert result[1] == range(0)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_range_step_rejected(self):
+        """Test range with step != 1 raises ValueError."""
+        conn = await Conn.new(get_test_db_url())
+        for value in (range(0, 10, 2), range(10, 0, -1)):
+            with pytest.raises(ValueError):
+                await conn.exec_first("SELECT $1::int8range", (value,))
+        result = await conn.exec_first("SELECT $1::int8range", (range(1, 2),))
+        assert result[0] == range(1, 2)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_int4range_overflow(self):
+        """Test int4range bound outside int32 raises and connection stays usable."""
+        conn = await Conn.new(get_test_db_url())
+        for value in (range(2**31), range(-(2**31) - 1, 0)):
+            with pytest.raises(PostgresError, match="value overflow"):
+                await conn.exec_first("SELECT $1::int4range", (value,))
+            result = await conn.query_first("SELECT 1")
+            assert result[0] == 1
+        for cast in ("int4range", "int8range"):
+            for value in (range(2**63), range(-(2**63) - 1, 0), range(2**70)):
+                with pytest.raises(OverflowError):
+                    await conn.exec_first(f"SELECT $1::{cast}", (value,))
+                result = await conn.query_first("SELECT 1")
+                assert result[0] == 1
+        result = await conn.exec_first("SELECT $1::int4range", (range(1, 3),))
+        assert result[0] == range(1, 3)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_range_text_result(self):
+        """Test range results decoded from text format."""
+        conn = await Conn.new(get_test_db_url())
+        result = await conn.query_first(
+            "SELECT '[1,5)'::int4range, '(1,5]'::int8range, '[1,5]'::int4range,"
+            " 'empty'::int4range, 'empty'::int8range, NULL::int4range"
+        )
+        assert result == (
+            range(1, 5),
+            range(2, 6),
+            range(1, 6),
+            range(0),
+            range(0),
+            None,
+        )
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_range_binary_result(self):
+        """Test range results decoded from binary format."""
+        conn = await Conn.new(get_test_db_url())
+        result = await conn.exec_first(
+            "SELECT '[1,5)'::int4range, '(1,5]'::int8range, '[1,5]'::int4range,"
+            " 'empty'::int4range, 'empty'::int8range, NULL::int4range"
+        )
+        assert result == (
+            range(1, 5),
+            range(2, 6),
+            range(1, 6),
+            range(0),
+            range(0),
+            None,
+        )
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_unbounded_range_rejected(self):
+        """Test unbounded range results raise PythonObjectCreationError."""
+        conn = await Conn.new(get_test_db_url())
+        for sql in (
+            "SELECT '[1,)'::int4range",
+            "SELECT '(,5)'::int8range",
+            "SELECT '(,)'::int4range",
+        ):
+            for method in ("query_first", "exec_first", "query", "exec"):
+                with pytest.raises(PythonObjectCreationError, match="unbounded range"):
+                    await getattr(conn, method)(sql)
+                result = await conn.query_first("SELECT 1")
+                assert result == (1,)
+        result = await conn.exec_first("SELECT $1::int4range", (range(1, 2),))
+        assert result[0] == range(1, 2)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_range_table_roundtrip(self):
+        """Test range round-trip through an int8range column."""
+        conn = await Conn.new(get_test_db_url())
+        await conn.query_drop("CREATE TEMP TABLE range_test (id int, r int8range)")
+        values = [range(1, 10), range(-5, 5), range(7, 2), range(-(2**40), 2**40)]
+        for i, value in enumerate(values):
+            await conn.exec_drop(
+                "INSERT INTO range_test VALUES ($1, $2::int8range)", (i, value)
+            )
+        rows = await conn.query("SELECT r FROM range_test ORDER BY id")
+        assert [row[0] for row in rows] == [
+            range(1, 10),
+            range(-5, 5),
+            range(0),
+            range(-(2**40), 2**40),
+        ]
+        rows = await conn.exec("SELECT r FROM range_test ORDER BY id")
+        assert rows[0][0] == range(1, 10)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_range_contains(self):
+        """Test range containment operator with range parameter."""
+        conn = await Conn.new(get_test_db_url())
+        result = await conn.exec_first("SELECT 3 <@ $1::int4range", (range(10),))
+        assert result[0] is True
+        result = await conn.exec_first("SELECT 10 <@ $1::int4range", (range(10),))
+        assert result[0] is False
         await conn.close()
