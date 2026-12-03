@@ -37,15 +37,19 @@ jobs:
           path: target/wheels/*.whl
 
   test:
-    name: Pytest (${{ matrix.python-version }})
+    name: Pytest (Python ${{ matrix.python-version }}, PostgreSQL ${{ matrix.postgres-version }})
     needs: build
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+        include:
+          - python-version: "3.11"
+            postgres-version: "15"
+          - python-version: "3.15"
+            postgres-version: "19"
     services:
       postgres:
-        image: postgres:18
+        image: postgres:${{ matrix.postgres-version }}
         env:
           POSTGRES_USER: test
           POSTGRES_PASSWORD: "1234"
