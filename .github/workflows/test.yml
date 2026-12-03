@@ -77,3 +77,36 @@ jobs:
       - run: uv run --no-sync pytest
         env:
           DATABASE_URL: postgres://test:1234@localhost/test
+      - name: Enable TLS on the PostgreSQL server
+        env:
+          CONTAINER: ${{ job.services.postgres.id }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          openssl req -x509 -nodes -days 2 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -subj /CN=pyro_postgres_test_ca \
+            -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+            -keyout ca.key -out ca.crt
+          openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+            -subj /CN=localhost -keyout server.key -out server.csr
+          printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n' > server.ext
+          openssl x509 -req -days 2 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+            -extfile server.ext -out server.crt
+          docker cp server.crt "$CONTAINER":/tmp/server.crt
+          docker cp server.key "$CONTAINER":/tmp/server.key
+          docker exec "$CONTAINER" chown postgres:postgres /tmp/server.crt /tmp/server.key
+          docker exec "$CONTAINER" chmod 600 /tmp/server.key
+          docker exec "$CONTAINER" psql -U test -d test -v ON_ERROR_STOP=1 \
+            -c "ALTER SYSTEM SET ssl_cert_file = '/tmp/server.crt'" \
+            -c "ALTER SYSTEM SET ssl_key_file = '/tmp/server.key'" \
+            -c "ALTER SYSTEM SET ssl = on" \
+            -c "SELECT pg_reload_conf()"
+          for _ in $(seq 50); do
+            [ "$(docker exec "$CONTAINER" psql -U test -d test -Atc 'SHOW ssl')" = on ] && exit 0
+            sleep 0.1
+          done
+          exit 1
+      - run: uv run --no-sync pytest tests/test_tls.py
+        env:
+          DATABASE_URL: postgres://test:1234@localhost/test
+          TLS_DATABASE_URL: postgres://test:1234@localhost/test
+          TLS_CA_FILE: ${{ runner.temp }}/ca.crt
