@@ -8,7 +8,7 @@ An URL can start with
 - `postgres://`
 - `postgresql://`
 
-The URL `pg://{USER}:{PASSWORD}@{HOST}:{PORT}/{DATABASE}?sslmode=require` is equivalent to
+The URL `pg://{USER}:{PASSWORD}@{HOST}:{PORT}/{DATABASE}?tls_mode=require` is equivalent to
 
 ```py
 Opts()
@@ -29,7 +29,7 @@ from pyro_postgres.sync import Conn
 from pyro_postgres import Opts
 
 # url
-conn1 = Conn("pg://test:1234@localhost:5432/test_db?sslmode=require")
+conn1 = Conn("pg://test:1234@localhost:5432/test_db?tls_mode=require")
 
 # url + Opts
 conn2 = Conn(Opts("pg://test@localhost").ssl_mode("require"))

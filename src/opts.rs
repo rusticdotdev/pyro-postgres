@@ -122,10 +122,10 @@ impl Opts {
     /// # Arguments
     /// * `mode` - One of: "disable", "prefer", "require"
     fn ssl_mode(mut self_: PyRefMut<'_, Self>, mode: String) -> PyroResult<PyRefMut<'_, Self>> {
-        self_.inner.ssl_mode = match mode.as_str() {
-            "disable" => zero_postgres::SslMode::Disable,
-            "prefer" => zero_postgres::SslMode::Prefer,
-            "require" => zero_postgres::SslMode::Require,
+        self_.inner.tls_mode = match mode.as_str() {
+            "disable" => zero_postgres::TlsMode::Disable,
+            "prefer" => zero_postgres::TlsMode::Prefer,
+            "require" => zero_postgres::TlsMode::Require,
             _ => {
                 return Err(Error::IncorrectApiUsageError(
                     "Invalid ssl_mode. Use: disable, prefer, require",
