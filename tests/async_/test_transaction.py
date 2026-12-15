@@ -4,7 +4,12 @@ import pytest
 
 from pyro_postgres import IsolationLevel
 from pyro_postgres.async_ import Conn
-from pyro_postgres.error import IncorrectApiUsageError, TransactionClosedError
+from pyro_postgres.error import (
+    IncorrectApiUsageError,
+    PostgresError,
+    TransactionClosedError,
+    TransactionFailed,
+)
 
 from ..conftest import (
     cleanup_test_table_async,
@@ -293,3 +298,183 @@ class TestAsyncTransactionReadOnly:
 
         await cleanup_test_table_async(conn)
         await conn.close()
+
+
+async def setup_deferred_fk_tables_async(conn):
+    await conn.query_drop("CREATE TEMP TABLE tx_parent (id INT PRIMARY KEY)")
+    await conn.query_drop(
+        "CREATE TEMP TABLE tx_child ("
+        "id INT PRIMARY KEY, "
+        "parent_id INT REFERENCES tx_parent(id) DEFERRABLE INITIALLY DEFERRED)"
+    )
+
+
+class TestAsyncTransactionFailed:
+    """Test async TransactionFailed on commit."""
+
+    @pytest.mark.asyncio
+    async def test_successful_block_commits(self):
+        """Test a successful block commits without raising."""
+        conn = await Conn.new(get_test_db_url())
+        await setup_deferred_fk_tables_async(conn)
+
+        async with conn.tx():
+            await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+            await conn.query_drop("INSERT INTO tx_child (id, parent_id) VALUES (1, 1)")
+
+        assert await conn.query("SELECT id, parent_id FROM tx_child") == [(1, 1)]
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_deferred_fk_violation_on_exit_raises(self):
+        """Test a deferred FK violation at COMMIT raises TransactionFailed."""
+        conn = await Conn.new(get_test_db_url())
+        await setup_deferred_fk_tables_async(conn)
+
+        with pytest.raises(TransactionFailed, match="violates foreign key constraint"):
+            async with conn.tx():
+                await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+                await conn.query_drop(
+                    "INSERT INTO tx_child (id, parent_id) VALUES (1, 999)"
+                )
+
+        assert await conn.query("SELECT id FROM tx_parent") == []
+        assert await conn.query("SELECT id FROM tx_child") == []
+
+        async with conn.tx():
+            await conn.query_drop("INSERT INTO tx_parent (id) VALUES (2)")
+        assert await conn.query("SELECT id FROM tx_parent") == [(2,)]
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_deferred_fk_violation_on_explicit_commit_raises(self):
+        """Test a deferred FK violation at explicit commit raises TransactionFailed."""
+        conn = await Conn.new(get_test_db_url())
+        await setup_deferred_fk_tables_async(conn)
+
+        async with conn.tx() as tx:
+            await conn.query_drop(
+                "INSERT INTO tx_child (id, parent_id) VALUES (1, 999)"
+            )
+            with pytest.raises(
+                TransactionFailed, match="violates foreign key constraint"
+            ):
+                await tx.commit()
+
+        assert await conn.query("SELECT id FROM tx_child") == []
+        assert await conn.query_first("SELECT 1") == (1,)
+
+        async with conn.tx() as tx:
+            await conn.query_drop("INSERT INTO tx_parent (id) VALUES (3)")
+            await tx.commit()
+        assert await conn.query("SELECT id FROM tx_parent") == [(3,)]
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_swallowed_error_on_exit_rolls_back_silently(self):
+        """Test an aborted transaction is rolled back at exit without raising."""
+        conn = await Conn.new(get_test_db_url())
+        await setup_deferred_fk_tables_async(conn)
+
+        async with conn.tx():
+            await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+            try:
+                await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+            except PostgresError:
+                pass
+
+        assert await conn.query("SELECT id FROM tx_parent") == []
+
+        async with conn.tx():
+            await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+        assert await conn.query("SELECT id FROM tx_parent") == [(1,)]
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_swallowed_error_on_explicit_commit_rolls_back_silently(self):
+        """Test an aborted transaction is rolled back on explicit commit without raising."""
+        conn = await Conn.new(get_test_db_url())
+        await setup_deferred_fk_tables_async(conn)
+
+        async with conn.tx() as tx:
+            await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+            try:
+                await conn.query_drop("SELECT 1/0")
+            except PostgresError:
+                pass
+            await tx.commit()
+
+        assert await conn.query("SELECT id FROM tx_parent") == []
+
+        await conn.query_drop("INSERT INTO tx_parent (id) VALUES (5)")
+        assert await conn.query("SELECT id FROM tx_parent") == [(5,)]
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_user_exception_propagates_unchanged(self):
+        """Test a user exception propagates unchanged and the block is rolled back."""
+        conn = await Conn.new(get_test_db_url())
+        await setup_deferred_fk_tables_async(conn)
+
+        original = KeyError("missing")
+        with pytest.raises(KeyError) as exc_info:
+            async with conn.tx():
+                await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+                raise original
+        assert exc_info.value is original
+
+        assert await conn.query("SELECT id FROM tx_parent") == []
+
+        async with conn.tx():
+            await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+        assert await conn.query("SELECT id FROM tx_parent") == [(1,)]
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_user_exception_after_swallowed_error_propagates_unchanged(self):
+        """Test a user exception in an aborted transaction propagates unchanged."""
+        conn = await Conn.new(get_test_db_url())
+        await setup_deferred_fk_tables_async(conn)
+
+        with pytest.raises(KeyError):
+            async with conn.tx():
+                await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+                try:
+                    await conn.query_drop("SELECT 1/0")
+                except PostgresError:
+                    pass
+                raise KeyError("missing")
+
+        assert await conn.query("SELECT id FROM tx_parent") == []
+        assert await conn.query_first("SELECT 1") == (1,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_consecutive_failed_transactions(self):
+        """Test multiple consecutive failed transactions keep the connection usable."""
+        conn = await Conn.new(get_test_db_url())
+        await setup_deferred_fk_tables_async(conn)
+
+        for i in range(3):
+            with pytest.raises(TransactionFailed):
+                async with conn.tx():
+                    await conn.exec_drop(
+                        "INSERT INTO tx_child (id, parent_id) VALUES ($1, 999)", (i,)
+                    )
+            async with conn.tx():
+                try:
+                    await conn.query_drop("SELECT 1/0")
+                except PostgresError:
+                    pass
+
+        assert await conn.query("SELECT id FROM tx_child") == []
+        async with conn.tx():
+            await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+            await conn.query_drop("INSERT INTO tx_child (id, parent_id) VALUES (1, 1)")
+        assert await conn.query("SELECT id, parent_id FROM tx_child") == [(1, 1)]
+        await conn.close()
+
+    def test_transaction_failed_is_exception_subclass(self):
+        """Test TransactionFailed is a plain Exception subclass."""
+        assert issubclass(TransactionFailed, Exception)
+        assert not issubclass(TransactionFailed, PostgresError)

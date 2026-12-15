@@ -65,12 +65,24 @@ impl SyncTransaction {
         _exc_tb: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<bool> {
         if !self.finished {
-            if _exc_type.is_some() {
+            let in_transaction = {
+                let conn = self.conn.bind(py).borrow();
+                let guard = conn.inner.lock();
+                guard.as_ref().is_some_and(|inner| inner.in_transaction())
+            };
+            if !in_transaction {
+                self.finished = true;
+                self.conn
+                    .bind(py)
+                    .borrow()
+                    .in_transaction
+                    .store(false, Ordering::SeqCst);
+            } else if _exc_type.is_some() {
                 // Exception occurred - rollback
                 let _ = self.rollback(py);
             } else {
                 // No exception - commit
-                let _ = self.commit(py);
+                self.commit(py)?;
             }
         }
         Ok(false) // Don't suppress exceptions
@@ -84,12 +96,10 @@ impl SyncTransaction {
             return Err(Error::TransactionClosedError);
         }
 
-        let conn = self.conn.bind(py).borrow();
-        conn.query_drop_internal("COMMIT".to_string())?;
-        conn.in_transaction.store(false, Ordering::SeqCst);
-
         self.finished = true;
-        Ok(())
+        let conn = self.conn.bind(py).borrow();
+        conn.in_transaction.store(false, Ordering::SeqCst);
+        conn.commit_internal()
     }
 
     fn rollback(&mut self, py: Python<'_>) -> PyroResult<()> {

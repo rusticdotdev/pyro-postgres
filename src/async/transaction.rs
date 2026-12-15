@@ -3,16 +3,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
+use zero_postgres::tokio::Conn;
 
 use crate::r#async::conn::AsyncConn;
 use crate::r#async::handler::DropHandler;
 use crate::r#async::named_portal::{AsyncNamedPortal, bind_portal};
-use crate::error::Error;
+use crate::error::{Error, PyroResult};
 use crate::params::Params;
 use crate::util::{PyroFuture, rust_future_into_py};
 use crate::zero_params_adapter::ParamsAdapter;
 
 static NAME_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+async fn commit(conn: &mut Conn) -> PyroResult<()> {
+    conn.query_drop("COMMIT")
+        .await
+        .map_err(Error::from_commit_error)?;
+    Ok(())
+}
 
 #[pyclass(module = "pyro_postgres.async_", name = "Transaction")]
 pub struct AsyncTransaction {
@@ -97,18 +105,20 @@ impl AsyncTransaction {
                 Arc::clone(&conn_ref.inner)
             });
 
-            let sql = if had_exception { "ROLLBACK" } else { "COMMIT" };
-
-            let mut guard = conn_inner.lock().await;
-            if let Some(inner_conn) = guard.as_mut() {
-                let mut handler = DropHandler::default();
-                let _ = inner_conn.query(sql, &mut handler).await;
-            }
-
             Python::attach(|py2| {
                 let conn_ref = conn.bind(py2).borrow();
                 conn_ref.in_transaction.store(false, Ordering::SeqCst);
             });
+
+            let mut guard = conn_inner.lock().await;
+            if let Some(inner_conn) = guard.as_mut().filter(|inner| inner.in_transaction()) {
+                if had_exception {
+                    let mut handler = DropHandler::default();
+                    let _ = inner_conn.query("ROLLBACK", &mut handler).await;
+                } else {
+                    commit(inner_conn).await?;
+                }
+            }
 
             Ok(false) // Don't suppress exceptions
         })
@@ -134,15 +144,12 @@ impl AsyncTransaction {
             let mut guard = conn_inner.lock().await;
             let inner_conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
 
-            let mut handler = DropHandler::default();
-            inner_conn.query("COMMIT", &mut handler).await?;
-
             Python::attach(|py2| {
                 let conn_ref = conn.bind(py2).borrow();
                 conn_ref.in_transaction.store(false, Ordering::SeqCst);
             });
 
-            Ok(())
+            commit(inner_conn).await
         })
     }
 

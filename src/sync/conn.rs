@@ -429,6 +429,14 @@ impl SyncConn {
             .unwrap_or_default())
     }
 
+    pub fn commit_internal(&self) -> PyroResult<()> {
+        let mut guard = self.inner.lock();
+        let conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
+        conn.query_drop("COMMIT")
+            .map_err(Error::from_commit_error)?;
+        Ok(())
+    }
+
     pub fn query_drop_internal(&self, query: String) -> PyroResult<()> {
         let mut guard = self.inner.lock();
         let conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;

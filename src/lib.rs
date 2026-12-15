@@ -84,6 +84,9 @@ mod pyro_postgres {
         use error_types::TransactionClosedError;
 
         #[pymodule_export]
+        use error_types::TransactionFailed;
+
+        #[pymodule_export]
         use error_types::DecodeError;
 
         #[pymodule_export]

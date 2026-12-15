@@ -10,6 +10,7 @@ pyo3::create_exception!(pyro_postgres.error, UrlError, PyException);
 pyo3::create_exception!(pyro_postgres.error, PostgresError, PyException);
 pyo3::create_exception!(pyro_postgres.error, ConnectionClosedError, PyException);
 pyo3::create_exception!(pyro_postgres.error, TransactionClosedError, PyException);
+pyo3::create_exception!(pyro_postgres.error, TransactionFailed, PyException);
 pyo3::create_exception!(pyro_postgres.error, DecodeError, PyException);
 pyo3::create_exception!(pyro_postgres.error, PoisonError, PyException);
 pyo3::create_exception!(pyro_postgres.error, PythonObjectCreationError, PyException);
@@ -23,6 +24,7 @@ pub enum Error {
     PostgresError(String),
     ConnectionClosedError,
     TransactionClosedError,
+    TransactionFailed(String),
     DecodeError(String),
     PoisonError(String),
     PythonObjectCreationError(String),
@@ -38,6 +40,7 @@ impl std::fmt::Display for Error {
             Error::PostgresError(msg) => write!(f, "Postgres error: {msg}"),
             Error::ConnectionClosedError => write!(f, "Connection is closed"),
             Error::TransactionClosedError => write!(f, "Transaction is closed"),
+            Error::TransactionFailed(msg) => write!(f, "Transaction failed: {msg}"),
             Error::DecodeError(msg) => write!(f, "Decode error: {msg}"),
             Error::PoisonError(msg) => write!(f, "Poison error: {msg}"),
             Error::PythonObjectCreationError(msg) => {
@@ -61,6 +64,7 @@ impl From<Error> for PyErr {
             Error::TransactionClosedError => {
                 TransactionClosedError::new_err("Transaction is closed")
             }
+            Error::TransactionFailed(msg) => TransactionFailed::new_err(msg),
             Error::DecodeError(msg) => DecodeError::new_err(msg),
             Error::PoisonError(msg) => PoisonError::new_err(msg),
             Error::PythonObjectCreationError(msg) => PythonObjectCreationError::new_err(msg),
@@ -71,6 +75,13 @@ impl From<Error> for PyErr {
 }
 
 impl Error {
+    pub fn from_commit_error(err: zero_postgres::Error) -> Self {
+        match err {
+            zero_postgres::Error::Server(_) => Error::TransactionFailed(err.to_string()),
+            _ => err.into(),
+        }
+    }
+
     pub fn from_decode_error(err: impl std::fmt::Display) -> Self {
         Error::PostgresError(format!("Decode error: {err}"))
     }
