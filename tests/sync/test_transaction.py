@@ -451,6 +451,24 @@ class TestSyncTransactionFailed:
         assert conn.query("SELECT id, parent_id FROM tx_child") == [(1, 1)]
         conn.close()
 
+    def test_nested_transaction_raises(self):
+        """Test a nested transaction raises and the outer one is rolled back."""
+        conn = Conn(get_test_db_url())
+        setup_deferred_fk_tables_sync(conn)
+
+        with pytest.raises(IncorrectApiUsageError, match="nested transactions"):
+            with conn.tx():
+                conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+                with conn.tx():
+                    conn.query_drop("INSERT INTO tx_parent (id) VALUES (2)")
+
+        assert conn.query("SELECT id FROM tx_parent") == []
+
+        with conn.tx():
+            conn.query_drop("INSERT INTO tx_parent (id) VALUES (3)")
+        assert conn.query("SELECT id FROM tx_parent") == [(3,)]
+        conn.close()
+
     def test_transaction_failed_is_exception_subclass(self):
         """Test TransactionFailed is a plain Exception subclass."""
         assert issubclass(TransactionFailed, Exception)

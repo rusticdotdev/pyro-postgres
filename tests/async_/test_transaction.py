@@ -474,6 +474,25 @@ class TestAsyncTransactionFailed:
         assert await conn.query("SELECT id, parent_id FROM tx_child") == [(1, 1)]
         await conn.close()
 
+    @pytest.mark.asyncio
+    async def test_nested_transaction_raises(self):
+        """Test a nested transaction raises and the outer one is rolled back."""
+        conn = await Conn.new(get_test_db_url())
+        await setup_deferred_fk_tables_async(conn)
+
+        with pytest.raises(IncorrectApiUsageError, match="nested transactions"):
+            async with conn.tx():
+                await conn.query_drop("INSERT INTO tx_parent (id) VALUES (1)")
+                async with conn.tx():
+                    await conn.query_drop("INSERT INTO tx_parent (id) VALUES (2)")
+
+        assert await conn.query("SELECT id FROM tx_parent") == []
+
+        async with conn.tx():
+            await conn.query_drop("INSERT INTO tx_parent (id) VALUES (3)")
+        assert await conn.query("SELECT id FROM tx_parent") == [(3,)]
+        await conn.close()
+
     def test_transaction_failed_is_exception_subclass(self):
         """Test TransactionFailed is a plain Exception subclass."""
         assert issubclass(TransactionFailed, Exception)

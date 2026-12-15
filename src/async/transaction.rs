@@ -68,6 +68,11 @@ impl AsyncTransaction {
 
             let mut guard = conn_inner.lock().await;
             let inner_conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
+            if inner_conn.in_transaction() {
+                return Err(Error::IncorrectApiUsageError(
+                    "nested transactions are not supported",
+                ));
+            }
 
             let mut handler = DropHandler::default();
             inner_conn.query(&begin_sql, &mut handler).await?;

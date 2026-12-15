@@ -31,6 +31,16 @@ impl SyncTransaction {
 
         {
             let conn = slf.conn.bind(slf.py()).borrow();
+            if conn
+                .inner
+                .lock()
+                .as_ref()
+                .is_some_and(|inner| inner.in_transaction())
+            {
+                return Err(
+                    Error::IncorrectApiUsageError("nested transactions are not supported").into(),
+                );
+            }
 
             // Build BEGIN command
             let mut begin_sql = String::from("BEGIN");
