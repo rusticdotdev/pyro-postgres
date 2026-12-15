@@ -1,5 +1,8 @@
 """Tests for sync exec_batch method."""
 
+import pytest
+
+from pyro_postgres.error import PostgresError
 from pyro_postgres.sync import Conn
 
 from ..conftest import (
@@ -202,4 +205,16 @@ class TestSyncExecBatchVeryLargeBatch:
         conn.exec_batch("INSERT INTO test_table (name, age) VALUES ($1, $2)", params)
         count = conn.query_first("SELECT COUNT(*) FROM test_table")
         assert count[0] == 1000
+        conn.close()
+
+    def test_exec_batch_sql_null_first(self):
+        """Test NULL in the first row does not decide the column type."""
+        conn = Conn(get_test_db_url())
+        conn.query_drop("CREATE TEMP TABLE null_first (i BIGINT, n NUMERIC, t TEXT)")
+        params = [(None, None, None), (5, None, None), (None, 1.5, "a"), (7, 2.5, "b")]
+        conn.exec_batch("INSERT INTO null_first VALUES ($1, $2, $3)", params)
+        assert conn.query("SELECT i, n, t FROM null_first") == params
+        conn.query_drop("TRUNCATE null_first")
+        conn.exec_batch("INSERT INTO null_first (i) VALUES ($1)", [(None,), (None,)])
+        assert conn.query("SELECT i FROM null_first") == [(None,), (None,)]
         conn.close()

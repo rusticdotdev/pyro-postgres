@@ -1,6 +1,9 @@
 """Tests for sync exec_iter method."""
 
+import pytest
+
 from pyro_postgres.sync import Conn
+from pyro_postgres.error import PostgresError
 
 from ..conftest import get_test_db_url, setup_test_table_sync
 
@@ -133,4 +136,39 @@ class TestSyncExecIterWithTable:
         assert result == 100
         assert processed_count == 100
         assert ages_sum == sum(range(100))  # 0+1+2+...+99
+        conn.close()
+
+
+class TestSyncExecIterErrors:
+    """Test exec_iter error handling."""
+
+    def test_callback_exception_propagates_unchanged(self):
+        """Test an exception raised in the callback is the one the caller gets."""
+        conn = Conn(get_test_db_url())
+        stmt = conn.prepare("SELECT generate_series(1, 5)")
+        for query in ("SELECT generate_series(1, 5)", stmt):
+            for error in (KeyError("boom"), KeyboardInterrupt()):
+
+                def process(portal):
+                    portal.fetch(2)
+                    raise error
+
+                with pytest.raises(type(error)) as exc_info:
+                    conn.exec_iter(query, (), process)
+                assert exc_info.value is error
+                assert conn.exec_first("SELECT 1") == (1,)
+        conn.close()
+
+    def test_fetch_error_propagates_through_callback(self):
+        """Test a server error during fetch reaches the caller as PostgresError."""
+        conn = Conn(get_test_db_url())
+        with pytest.raises(
+            PostgresError, match="^PostgreSQL error: .*division by zero"
+        ):
+            conn.exec_iter(
+                "SELECT 1 / (n - n) FROM generate_series(1, 1) n",
+                (),
+                lambda portal: portal.fetch(1),
+            )
+        assert conn.exec_first("SELECT 1") == (1,)
         conn.close()

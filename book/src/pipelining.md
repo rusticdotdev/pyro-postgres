@@ -7,18 +7,19 @@ and `conn.pipeline` for executing many heterogenous queries.
 
 ```py
 with conn.pipeline() as p:
-    ticket1 = p.execute("SELECT ...")  # no network packet is sent
-    ticket2 = p.execute("INSERT ...")  # no network packet is sent
-    ticket3 = p.execute("INSERT ...")  # no network packet is sent
+    p.exec("SELECT ...")  # no network packet is sent
+    p.exec("INSERT ...")  # no network packet is sent
+    p.exec("INSERT ...")  # no network packet is sent
+    p.sync()
 
-    # The buffered commands are sent with SYNC when the next response is requested.
-    rows = p.claim(ticket1)
-    p.claim_drop(ticket2)  # read the second response
-    p.claim_drop(ticket3)
+    # The buffered commands are sent when the next response is requested.
+    rows = p.read_collect()
+    p.read_drop()  # read the second response
+    p.read_drop()
 
-    ticket4 = p.execute("UPDATE ...")
-    ticket5 = p.execute("INSERT ...")
-    ticket6 = p.execute("SELECT ...")
+    p.exec("UPDATE ...")
+    p.exec("INSERT ...")
+    p.exec("SELECT ...")
 
     # Pipeline.__exit__ sends the pending queries with SYNC.
     # The responses for those queries are read and dropped.
@@ -34,13 +35,13 @@ stmt1, stmt2, stmt3 = conn.prepare_batch([
   ])
 
 with conn.pipeline() as p:
-    t1 = p.execute(stmt1, params)
-    t2 = p.execute(stmt2, params)
-    t3 = p.execute(stmt3, params)
+    p.exec(stmt1, params)
+    p.exec(stmt2, params)
+    p.exec(stmt3, params)
 
-    p.sync()  # you can explicitly call p.sync() or p.flush()
+    p.sync()
 
-    rows = p.claim(t1)
-    p.claim_drop(t2)
-    p.claim_drop(t3)
+    rows = p.read_collect()
+    p.read_drop()
+    p.read_drop()
 ```

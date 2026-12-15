@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use crate::error::{Error, PyroResult};
 use crate::params::Params;
 use crate::sync::conn::SyncConn;
-use crate::sync::named_portal::SyncNamedPortal;
+use crate::sync::named_portal::{SyncNamedPortal, bind_portal};
 use crate::zero_params_adapter::ParamsAdapter;
 
 static NAME_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -159,7 +159,7 @@ impl SyncTransaction {
 
         // Bind the statement to the named portal
         let params_adapter = ParamsAdapter::new(&params);
-        inner.lowlevel_bind(&portal_name, &stmt.wire_name(), params_adapter)?;
+        bind_portal(inner, &portal_name, &stmt, &params_adapter)?;
 
         Ok(SyncNamedPortal {
             name: portal_name,

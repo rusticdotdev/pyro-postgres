@@ -3,6 +3,7 @@
 import pytest
 
 from pyro_postgres.async_ import Conn
+from pyro_postgres.error import PostgresError
 
 from ..conftest import (
     get_test_db_url,
@@ -238,4 +239,21 @@ class TestAsyncExecBatchVeryLargeBatch:
         )
         count = await conn.query_first("SELECT COUNT(*) FROM test_table")
         assert count[0] == 1000
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_exec_batch_sql_null_first(self):
+        """Test NULL in the first row does not decide the column type."""
+        conn = await Conn.new(get_test_db_url())
+        await conn.query_drop(
+            "CREATE TEMP TABLE null_first (i BIGINT, n NUMERIC, t TEXT)"
+        )
+        params = [(None, None, None), (5, None, None), (None, 1.5, "a"), (7, 2.5, "b")]
+        await conn.exec_batch("INSERT INTO null_first VALUES ($1, $2, $3)", params)
+        assert await conn.query("SELECT i, n, t FROM null_first") == params
+        await conn.query_drop("TRUNCATE null_first")
+        await conn.exec_batch(
+            "INSERT INTO null_first (i) VALUES ($1)", [(None,), (None,)]
+        )
+        assert await conn.query("SELECT i FROM null_first") == [(None,), (None,)]
         await conn.close()

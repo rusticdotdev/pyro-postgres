@@ -8,11 +8,11 @@ use zero_postgres::state::extended::PreparedStatement as ZeroPreparedStatement;
 /// ```python
 /// prepared = conn.prepare("INSERT INTO users (name) VALUES ($1)")
 /// with conn.pipeline() as p:
-///     t1 = p.exec(prepared, ("Alice",))
-///     t2 = p.exec(prepared, ("Bob",))
+///     p.exec(prepared, ("Alice",))
+///     p.exec(prepared, ("Bob",))
 ///     p.sync()
-///     p.claim_drop(t1)
-///     p.claim_drop(t2)
+///     p.read_drop()
+///     p.read_drop()
 /// ```
 #[pyclass(
     module = "pyro_postgres",

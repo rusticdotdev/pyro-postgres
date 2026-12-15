@@ -2,10 +2,45 @@
 
 use pyo3::prelude::*;
 use pyo3::types::PyList;
+use zero_postgres::Statement;
+use zero_postgres::handler::ExtendedHandler;
+use zero_postgres::state::extended::{
+    BindStateMachine, ExecutePortalStateMachine, PreparedStatement,
+};
+use zero_postgres::sync::Conn;
 
-use crate::error::PyroResult;
+use crate::error::{Error, PyroResult};
 use crate::sync::conn::SyncConn;
 use crate::sync::handler::{DictHandler, TupleHandler};
+use crate::zero_params_adapter::ParamsAdapter;
+
+pub(crate) fn bind_portal(
+    conn: &mut Conn,
+    name: &str,
+    stmt: &PreparedStatement,
+    params: &ParamsAdapter<'_>,
+) -> PyroResult<()> {
+    let (buffer_set, context) = conn.buffer_set_and_context();
+    let mut state_machine =
+        BindStateMachine::bind(buffer_set, name, Statement::Prepared(stmt), params, context)?;
+    conn.drive(&mut state_machine)?;
+    Ok(())
+}
+
+fn execute_portal<H: ExtendedHandler<Error = Error>>(
+    conn: &mut Conn,
+    name: &str,
+    max_rows: u32,
+    handler: &mut H,
+) -> PyroResult<bool> {
+    let (buffer_set, _context) = conn.buffer_set_and_context();
+    let mut state_machine = ExecutePortalStateMachine::new(handler, buffer_set, name, max_rows)?;
+    conn.drive(&mut state_machine)?;
+    match state_machine.take_handler_error() {
+        Some(error) => Err(error),
+        None => Ok(state_machine.has_more()),
+    }
+}
 
 /// Python wrapper for a named portal.
 ///
@@ -49,12 +84,12 @@ impl SyncNamedPortal {
 
         if as_dict {
             let mut handler = DictHandler::new(py);
-            let has_more = inner.lowlevel_execute(&self.name, max_rows, &mut handler)?;
+            let has_more = execute_portal(inner, &self.name, max_rows, &mut handler)?;
             self.complete = !has_more;
             Ok(handler.into_rows())
         } else {
             let mut handler = TupleHandler::new(py);
-            let has_more = inner.lowlevel_execute(&self.name, max_rows, &mut handler)?;
+            let has_more = execute_portal(inner, &self.name, max_rows, &mut handler)?;
             self.complete = !has_more;
             Ok(handler.into_rows())
         }

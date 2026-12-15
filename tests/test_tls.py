@@ -20,7 +20,6 @@ SSL_QUERY = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
 def with_query(url: str, **params: str) -> str:
     parts = urlsplit(url)
     query = {
-        "upgrade_to_unix_socket": "false",
         **dict(parse_qsl(parts.query)),
         **params,
     }

@@ -5,20 +5,11 @@
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyTuple};
-use zero_postgres::Result;
-use zero_postgres::conversion::TypeRegistry;
 use zero_postgres::handler::{ExtendedHandler, SimpleHandler};
 use zero_postgres::protocol::backend::query::{CommandComplete, DataRow, RowDescription};
+use zero_postgres::{ConnContext, Result};
 
-use crate::from_wire_value::{decode_binary_to_python, decode_text_to_python};
-
-/// Format of data stored in raw rows
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum DataFormat {
-    #[default]
-    Text,
-    Binary,
-}
+use crate::from_wire_value::{DataFormat, decode_to_python};
 
 /// A single row of raw data
 struct RawRow {
@@ -34,6 +25,7 @@ pub struct TupleHandler {
     rows: Vec<RawRow>,
     rows_affected: Option<u64>,
     format: DataFormat,
+    context: ConnContext,
 }
 
 impl TupleHandler {
@@ -60,13 +52,7 @@ impl TupleHandler {
             for (oid, data) in &row.columns {
                 let py_value = match data {
                     None => py.None(),
-                    Some(bytes) => {
-                        if self.format == DataFormat::Binary {
-                            decode_binary_to_python(py, *oid, bytes)?
-                        } else {
-                            decode_text_to_python(py, *oid, bytes)?
-                        }
-                    }
+                    Some(bytes) => decode_to_python(py, self.format, *oid, bytes, &self.context)?,
                 };
                 tuple_values.push(py_value);
             }
@@ -79,13 +65,18 @@ impl TupleHandler {
 }
 
 impl SimpleHandler for TupleHandler {
+    type Error = zero_postgres::Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        _types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<()> {
         self.format = DataFormat::Text;
+        if self.rows.is_empty() {
+            self.context = context.clone();
+        }
         let fields = cols.fields();
         let mut columns = Vec::with_capacity(fields.len());
         let mut names = Vec::with_capacity(fields.len());
@@ -106,13 +97,18 @@ impl SimpleHandler for TupleHandler {
 }
 
 impl ExtendedHandler for TupleHandler {
+    type Error = zero_postgres::Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        _types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<()> {
         self.format = DataFormat::Binary;
+        if self.rows.is_empty() {
+            self.context = context.clone();
+        }
         let fields = cols.fields();
         let mut columns = Vec::with_capacity(fields.len());
         let mut names = Vec::with_capacity(fields.len());
@@ -138,6 +134,7 @@ pub struct DictHandler {
     rows: Vec<RawRow>,
     rows_affected: Option<u64>,
     format: DataFormat,
+    context: ConnContext,
 }
 
 impl DictHandler {
@@ -165,13 +162,7 @@ impl DictHandler {
             for ((oid, data), name) in row.columns.iter().zip(row.names.iter()) {
                 let py_value = match data {
                     None => py.None(),
-                    Some(bytes) => {
-                        if self.format == DataFormat::Binary {
-                            decode_binary_to_python(py, *oid, bytes)?
-                        } else {
-                            decode_text_to_python(py, *oid, bytes)?
-                        }
-                    }
+                    Some(bytes) => decode_to_python(py, self.format, *oid, bytes, &self.context)?,
                 };
                 dict.set_item(name, py_value)?;
             }
@@ -184,13 +175,18 @@ impl DictHandler {
 }
 
 impl SimpleHandler for DictHandler {
+    type Error = zero_postgres::Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        _types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<()> {
         self.format = DataFormat::Text;
+        if self.rows.is_empty() {
+            self.context = context.clone();
+        }
         let fields = cols.fields();
         let mut columns = Vec::with_capacity(fields.len());
         let mut names = Vec::with_capacity(fields.len());
@@ -211,13 +207,18 @@ impl SimpleHandler for DictHandler {
 }
 
 impl ExtendedHandler for DictHandler {
+    type Error = zero_postgres::Error;
+
     fn row(
         &mut self,
         cols: RowDescription<'_>,
         row: DataRow<'_>,
-        _types: &TypeRegistry,
+        context: &ConnContext,
     ) -> Result<()> {
         self.format = DataFormat::Binary;
+        if self.rows.is_empty() {
+            self.context = context.clone();
+        }
         let fields = cols.fields();
         let mut columns = Vec::with_capacity(fields.len());
         let mut names = Vec::with_capacity(fields.len());
@@ -244,11 +245,13 @@ pub struct DropHandler {
 }
 
 impl SimpleHandler for DropHandler {
+    type Error = zero_postgres::Error;
+
     fn row(
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<()> {
         Ok(())
     }
@@ -260,11 +263,13 @@ impl SimpleHandler for DropHandler {
 }
 
 impl ExtendedHandler for DropHandler {
+    type Error = zero_postgres::Error;
+
     fn row(
         &mut self,
         _cols: RowDescription<'_>,
         _row: DataRow<'_>,
-        _types: &TypeRegistry,
+        _context: &ConnContext,
     ) -> Result<()> {
         Ok(())
     }

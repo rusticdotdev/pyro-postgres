@@ -6,7 +6,7 @@ use pyo3::pybacked::PyBackedStr;
 
 use crate::r#async::conn::AsyncConn;
 use crate::r#async::handler::DropHandler;
-use crate::r#async::named_portal::AsyncNamedPortal;
+use crate::r#async::named_portal::{AsyncNamedPortal, bind_portal};
 use crate::error::Error;
 use crate::params::Params;
 use crate::util::{PyroFuture, rust_future_into_py};
@@ -222,9 +222,9 @@ impl AsyncTransaction {
         let portal_id = NAME_COUNTER.fetch_add(1, Ordering::Relaxed);
 
         rust_future_into_py(py, async move {
-            let conn_inner = Python::attach(|py1| {
+            let (conn_inner, query_timeout) = Python::attach(|py1| {
                 let conn_ref = conn.bind(py1).borrow();
-                Arc::clone(&conn_ref.inner)
+                (Arc::clone(&conn_ref.inner), conn_ref.query_timeout)
             });
 
             let mut guard = conn_inner.lock().await;
@@ -238,9 +238,7 @@ impl AsyncTransaction {
 
             // Bind the statement to the named portal
             let params_adapter = ParamsAdapter::new(&params);
-            inner
-                .lowlevel_bind(&portal_name, &stmt.wire_name(), params_adapter)
-                .await?;
+            bind_portal(inner, query_timeout, &portal_name, &stmt, &params_adapter).await?;
 
             Ok(AsyncNamedPortal {
                 name: portal_name,

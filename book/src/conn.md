@@ -58,17 +58,3 @@ from pyro_postgres.sync import Conn
 # hostname 'localhost' is ignored
 conn = Conn("pg://localhost/test?socket=/tmp/pg/.s.PGSQL.5432")
 ```
-
-## Advanced: Upgrade to Unix Socket
-
-By default, `Opts.upgrade_to_unix_socket` is `True`.
-
-If `upgrade_to_unix_socket` is True and the tcp peer IP is local, the library sends `SHOW unix_socket_directories` to get the unix socket path, and then tries to reconnect to `{unix_socket_directories}/.s.PGSQL.{opts.port}`.
-This upgrade happens transparently in connection time. If succeeds, the constructor returns the new unix socket connection. If fails, returns the original TCP connection.
-
-```
-conn = Conn("pg://test:1234@localhost")  # `socket` parameter is not provided, but `conn` can be a TCP connection or Unix socket connection.
-```
-
-This feature is useful if your local socket address is located at a dynamic location like `/run/user/1000/devenv-8c67ae1/postgres/.s.PGSQL.5432`.
-For production, disable this flag and use the TCP connection or manually specify the socket address.

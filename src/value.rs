@@ -2,8 +2,11 @@ use pyo3::types::PyByteArray;
 use pyo3::{
     prelude::*,
     pybacked::{PyBackedBytes, PyBackedStr},
-    types::PyBytes,
+    types::{PyBytes, PyTzInfo},
 };
+use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
+use uuid::Uuid;
+use zero_postgres::conversion::Interval;
 
 use crate::py_imports::get_json_module;
 
@@ -103,20 +106,23 @@ pub enum Value {
     /// 64-bit floating point
     Double(f64),
 
-    /// Date: year, month, day
-    Date(i32, u8, u8),
+    /// Date
+    Date(Date),
 
-    /// Time: hour, minute, second, microsecond
-    Time(u8, u8, u8, u32),
+    /// Time
+    Time(Time),
 
-    /// Timestamp: year, month, day, hour, minute, second, microsecond
-    Timestamp(i32, u8, u8, u8, u8, u8, u32),
+    /// Naive datetime
+    Timestamp(PrimitiveDateTime),
 
-    /// Interval/Duration: months, days, microseconds
-    Interval(i32, i32, i64),
+    /// Timezone-aware datetime, converted to UTC
+    TimestampTz(OffsetDateTime),
 
-    /// UUID as 128-bit integer
-    Uuid(u128),
+    /// Interval/Duration
+    Interval(Interval),
+
+    /// UUID
+    Uuid(Uuid),
 
     /// JSON data (text format, OID 114)
     Json(String),
@@ -150,16 +156,11 @@ impl FromPyObject<'_, '_> for Value {
             }
 
             "int" => {
-                // Try to fit in i64 first, then u64, otherwise convert to string
+                // Try to fit in i64 first, then u64
                 if let Ok(v) = obj.extract::<i64>() {
                     Ok(Value::Int(v))
-                } else if let Ok(v) = obj.extract::<u64>() {
-                    Ok(Value::UInt(v))
                 } else {
-                    // Integer too large for i64/u64, store as zero-copy string
-                    let int_str = obj.str()?;
-                    let backed_str = int_str.extract::<PyBackedStr>()?;
-                    Ok(Value::Str(backed_str))
+                    Ok(Value::UInt(obj.extract::<u64>()?))
                 }
             }
 
@@ -199,49 +200,32 @@ impl FromPyObject<'_, '_> for Value {
             }
 
             "datetime" => {
-                // datetime.datetime
-                let year = obj.getattr("year")?.extract::<i32>()?;
-                let month = obj.getattr("month")?.extract::<u8>()?;
-                let day = obj.getattr("day")?.extract::<u8>()?;
-                let hour = obj.getattr("hour")?.extract::<u8>()?;
-                let minute = obj.getattr("minute")?.extract::<u8>()?;
-                let second = obj.getattr("second")?.extract::<u8>()?;
-                let microsecond = obj.getattr("microsecond")?.extract::<u32>()?;
-                Ok(Value::Timestamp(
-                    year,
-                    month,
-                    day,
-                    hour,
-                    minute,
-                    second,
-                    microsecond,
-                ))
+                if obj.call_method0("utcoffset")?.is_none() {
+                    return Ok(Value::Timestamp(obj.extract()?));
+                }
+                let utc = obj.call_method1("astimezone", (PyTzInfo::utc(py)?,))?;
+                Ok(Value::TimestampTz(utc.extract()?))
             }
 
-            "date" => {
-                // datetime.date
-                let year = obj.getattr("year")?.extract::<i32>()?;
-                let month = obj.getattr("month")?.extract::<u8>()?;
-                let day = obj.getattr("day")?.extract::<u8>()?;
-                Ok(Value::Date(year, month, day))
-            }
+            "date" => Ok(Value::Date(obj.extract()?)),
 
             "time" => {
-                // datetime.time
-                let hour = obj.getattr("hour")?.extract::<u8>()?;
-                let minute = obj.getattr("minute")?.extract::<u8>()?;
-                let second = obj.getattr("second")?.extract::<u8>()?;
-                let microsecond = obj.getattr("microsecond")?.extract::<u32>()?;
-                Ok(Value::Time(hour, minute, second, microsecond))
+                if !obj.getattr("tzinfo")?.is_none() {
+                    return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                        "datetime.time with tzinfo cannot be sent to PostgreSQL; remove its tzinfo",
+                    ));
+                }
+                Ok(Value::Time(obj.extract()?))
             }
 
             "timedelta" => {
-                // datetime.timedelta -> PostgreSQL interval
-                let days = obj.getattr("days")?.extract::<i32>()?;
                 let seconds = obj.getattr("seconds")?.extract::<i64>()?;
                 let microseconds = obj.getattr("microseconds")?.extract::<i64>()?;
-                let total_micros = seconds * 1_000_000 + microseconds;
-                Ok(Value::Interval(0, days, total_micros))
+                Ok(Value::Interval(Interval {
+                    months: 0,
+                    days: obj.getattr("days")?.extract()?,
+                    microseconds: seconds * 1_000_000 + microseconds,
+                }))
             }
 
             "Decimal" => {
@@ -253,7 +237,7 @@ impl FromPyObject<'_, '_> for Value {
             "UUID" => {
                 // uuid.UUID - get the 128-bit integer value
                 let int_val = obj.getattr("int")?.extract::<u128>()?;
-                Ok(Value::Uuid(int_val))
+                Ok(Value::Uuid(Uuid::from_u128(int_val)))
             }
 
             "range" => {

@@ -1,14 +1,65 @@
 //! Python wrapper for async `NamedPortal`.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
+use zero_postgres::Statement;
+use zero_postgres::handler::ExtendedHandler;
+use zero_postgres::state::StateMachine;
+use zero_postgres::state::extended::{
+    BindStateMachine, ExecutePortalStateMachine, PreparedStatement,
+};
+use zero_postgres::tokio::Conn;
 
 use crate::r#async::conn::AsyncConn;
 use crate::r#async::handler::{DictHandler, TupleHandler};
 use crate::error::Error;
 use crate::util::{PyroFuture, rust_future_into_py};
+use crate::zero_params_adapter::ParamsAdapter;
+
+async fn drive<S: StateMachine>(
+    conn: &mut Conn,
+    query_timeout: Option<Duration>,
+    state_machine: &mut S,
+) -> zero_postgres::Result<()> {
+    match query_timeout {
+        None => conn.drive(state_machine).await,
+        Some(duration) => tokio::time::timeout(duration, conn.drive(state_machine))
+            .await
+            .map_err(|_elapsed| std::io::Error::from(std::io::ErrorKind::TimedOut))?,
+    }
+}
+
+pub(crate) async fn bind_portal(
+    conn: &mut Conn,
+    query_timeout: Option<Duration>,
+    name: &str,
+    stmt: &PreparedStatement,
+    params: &ParamsAdapter<'_>,
+) -> zero_postgres::Result<()> {
+    let (buffer_set, context) = conn.buffer_set_and_context();
+    let mut state_machine =
+        BindStateMachine::bind(buffer_set, name, Statement::Prepared(stmt), params, context)?;
+    drive(conn, query_timeout, &mut state_machine).await
+}
+
+async fn execute_portal<H: ExtendedHandler<Error = zero_postgres::Error>>(
+    conn: &mut Conn,
+    query_timeout: Option<Duration>,
+    name: &str,
+    max_rows: u32,
+    handler: &mut H,
+) -> zero_postgres::Result<bool> {
+    let (buffer_set, _context) = conn.buffer_set_and_context();
+    let mut state_machine = ExecutePortalStateMachine::new(handler, buffer_set, name, max_rows)?;
+    drive(conn, query_timeout, &mut state_machine).await?;
+    match state_machine.take_handler_error() {
+        Some(error) => Err(error),
+        None => Ok(state_machine.has_more()),
+    }
+}
 
 /// Python wrapper for an async named portal.
 ///
@@ -47,6 +98,7 @@ impl AsyncNamedPortal {
     ) -> PyResult<Py<PyroFuture>> {
         let name = self.name.clone();
         let inner = Arc::clone(&self.conn.bind(py).borrow().inner);
+        let query_timeout = self.conn.bind(py).borrow().query_timeout;
 
         rust_future_into_py::<_, (Py<PyList>, bool)>(py, async move {
             let mut guard = inner.lock().await;
@@ -54,9 +106,9 @@ impl AsyncNamedPortal {
 
             if as_dict {
                 let mut handler = DictHandler::new();
-                let has_more = conn_inner
-                    .lowlevel_execute(&name, max_rows, &mut handler)
-                    .await?;
+                let has_more =
+                    execute_portal(conn_inner, query_timeout, &name, max_rows, &mut handler)
+                        .await?;
                 Python::attach(|py1| {
                     let rows: Vec<Py<PyDict>> = handler.rows_to_python(py1)?;
                     let list = PyList::new(py1, rows)?;
@@ -64,9 +116,9 @@ impl AsyncNamedPortal {
                 })
             } else {
                 let mut handler = TupleHandler::new();
-                let has_more = conn_inner
-                    .lowlevel_execute(&name, max_rows, &mut handler)
-                    .await?;
+                let has_more =
+                    execute_portal(conn_inner, query_timeout, &name, max_rows, &mut handler)
+                        .await?;
                 Python::attach(|py2| {
                     let rows: Vec<pyo3::Py<pyo3::types::PyTuple>> = handler.rows_to_python(py2)?;
                     let list = PyList::new(py2, rows)?;

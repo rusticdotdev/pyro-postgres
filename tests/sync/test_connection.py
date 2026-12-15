@@ -141,13 +141,6 @@ class TestSyncOpts:
         with pytest.raises(IncorrectApiUsageError):
             Opts(get_test_db_url()).tls_mode("invalid")
 
-    def test_opts_upgrade_to_unix_socket(self):
-        """Test upgrade_to_unix_socket option."""
-        opts = Opts(get_test_db_url()).upgrade_to_unix_socket(False)
-        conn = Conn(opts)
-        conn.ping()
-        conn.close()
-
     def test_opts_repr(self):
         """Test Opts __repr__."""
         opts = Opts(get_test_db_url())

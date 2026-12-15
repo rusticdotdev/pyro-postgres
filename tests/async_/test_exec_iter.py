@@ -3,6 +3,7 @@
 import pytest
 
 from pyro_postgres.async_ import Conn
+from pyro_postgres.error import PostgresError
 
 from ..conftest import get_test_db_url, setup_test_table_async
 
@@ -146,4 +147,41 @@ class TestAsyncExecIterWithTable:
         assert result == 100
         assert processed_count == 100
         assert ages_sum == sum(range(100))  # 0+1+2+...+99
+        await conn.close()
+
+
+class TestAsyncExecIterErrors:
+    """Test exec_iter error handling."""
+
+    @pytest.mark.asyncio
+    async def test_callback_exception_propagates_unchanged(self):
+        """Test an exception raised in the callback is the one the caller gets."""
+        conn = await Conn.new(get_test_db_url())
+        stmt = await conn.prepare("SELECT generate_series(1, 5)")
+        for query in ("SELECT generate_series(1, 5)", stmt):
+            for error in (KeyError("boom"), KeyboardInterrupt()):
+
+                def process(portal):
+                    portal.fetch(2)
+                    raise error
+
+                with pytest.raises(type(error)) as exc_info:
+                    await conn.exec_iter(query, (), process)
+                assert exc_info.value is error
+                assert await conn.exec_first("SELECT 1") == (1,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_fetch_error_propagates_through_callback(self):
+        """Test a server error during fetch reaches the caller as PostgresError."""
+        conn = await Conn.new(get_test_db_url())
+        with pytest.raises(
+            PostgresError, match="^PostgreSQL error: .*division by zero"
+        ):
+            await conn.exec_iter(
+                "SELECT 1 / (n - n) FROM generate_series(1, 1) n",
+                (),
+                lambda portal: portal.fetch(1),
+            )
+        assert await conn.exec_first("SELECT 1") == (1,)
         await conn.close()

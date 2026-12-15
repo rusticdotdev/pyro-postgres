@@ -156,11 +156,3 @@ class TestAsyncOpts:
         conn = await Conn.new(opts)
         await conn.ping()
         await conn.close()
-
-    @pytest.mark.asyncio
-    async def test_opts_upgrade_to_unix_socket(self):
-        """Test upgrade_to_unix_socket option."""
-        opts = Opts(get_test_db_url()).upgrade_to_unix_socket(False)
-        conn = await Conn.new(opts)
-        await conn.ping()
-        await conn.close()

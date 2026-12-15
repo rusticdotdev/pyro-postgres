@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
@@ -32,6 +33,7 @@ pub struct AsyncConn {
     pub in_transaction: AtomicBool,
     tuple_handler: Arc<Mutex<TupleHandler>>,
     dict_handler: Arc<Mutex<DictHandler>>,
+    pub(crate) query_timeout: Option<Duration>,
 }
 
 #[pymethods]
@@ -49,12 +51,14 @@ impl AsyncConn {
     pub fn new(py: Python<'_>, url_or_opts: &Bound<'_, PyAny>) -> PyResult<Py<PyroFuture>> {
         let opts = resolve_opts(py, url_or_opts)?;
         rust_future_into_py(py, async move {
+            let query_timeout = opts.client_timeout.query;
             let conn = Conn::new(opts).await?;
             Ok(Self {
                 inner: Arc::new(Mutex::new(Some(conn))),
                 in_transaction: AtomicBool::new(false),
                 tuple_handler: Arc::new(Mutex::new(TupleHandler::new())),
                 dict_handler: Arc::new(Mutex::new(DictHandler::new())),
+                query_timeout,
             })
         })
     }
@@ -80,11 +84,11 @@ impl AsyncConn {
     /// Use as an async context manager:
     /// ```python
     /// async with conn.pipeline() as p:
-    ///     t1 = await p.exec("SELECT $1::int", (1,))
-    ///     t2 = await p.exec("SELECT $1::int", (2,))
+    ///     p.exec("SELECT $1::int", (1,))
+    ///     p.exec("SELECT $1::int", (2,))
     ///     await p.sync()
-    ///     result1 = await p.claim_one(t1)
-    ///     result2 = await p.claim_collect(t2)
+    ///     result1 = await p.read_first()
+    ///     result2 = await p.read_collect()
     /// ```
     fn pipeline(slf: Py<Self>) -> AsyncPipeline {
         AsyncPipeline {
@@ -377,7 +381,7 @@ impl AsyncConn {
             let mut guard = inner.lock().await;
             let conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
 
-            let adapters: Vec<_> = params_vec.iter().map(ParamsAdapter::new).collect();
+            let adapters = ParamsAdapter::for_batch(&params_vec);
             match stmt_input {
                 StatementInput::Query(query) => {
                     conn.exec_batch(query.as_str(), &adapters).await?;
@@ -508,9 +512,9 @@ impl AsyncConn {
                     callback_handle
                         .join()
                         .map_err(|_unhelpful_err| {
-                            zero_postgres::Error::Decode("callback thread panicked".into())
+                            Error::from_decode_error("callback thread panicked")
                         })?
-                        .map_err(|e: PyErr| zero_postgres::Error::Decode(e.to_string()))
+                        .map_err(Error::CallbackError)
                 })
                 .await?;
             Ok(result)

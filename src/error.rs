@@ -27,6 +27,7 @@ pub enum Error {
     PoisonError(String),
     PythonObjectCreationError(String),
     LibraryBug(&'static str),
+    CallbackError(PyErr),
 }
 
 impl std::fmt::Display for Error {
@@ -43,6 +44,7 @@ impl std::fmt::Display for Error {
                 write!(f, "Python object creation error: {msg}")
             }
             Error::LibraryBug(msg) => write!(f, "Library bug: {msg}"),
+            Error::CallbackError(err) => write!(f, "Callback error: {err}"),
         }
     }
 }
@@ -63,7 +65,14 @@ impl From<Error> for PyErr {
             Error::PoisonError(msg) => PoisonError::new_err(msg),
             Error::PythonObjectCreationError(msg) => PythonObjectCreationError::new_err(msg),
             Error::LibraryBug(msg) => LibraryBugError::new_err(msg),
+            Error::CallbackError(err) => err,
         }
+    }
+}
+
+impl Error {
+    pub fn from_decode_error(err: impl std::fmt::Display) -> Self {
+        Error::PostgresError(format!("Decode error: {err}"))
     }
 }
 

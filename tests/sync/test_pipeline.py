@@ -14,54 +14,54 @@ class TestSyncPipelineBasic:
     """Test basic sync pipeline functionality."""
 
     def test_pipeline_basic_usage(self):
-        """Test basic pipeline with exec and claim_collect."""
+        """Test basic pipeline with exec and read_collect."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT $1::int", (1,))
-            t2 = p.exec("SELECT $1::int", (2,))
+            p.exec("SELECT $1::int", (1,))
+            p.exec("SELECT $1::int", (2,))
             p.sync()
-            result1 = p.claim_collect(t1)
-            result2 = p.claim_collect(t2)
+            result1 = p.read_collect()
+            result2 = p.read_collect()
         assert len(result1) == 1
         assert result1[0][0] == 1
         assert len(result2) == 1
         assert result2[0][0] == 2
         conn.close()
 
-    def test_pipeline_claim_one(self):
-        """Test pipeline with claim_one."""
+    def test_pipeline_read_first(self):
+        """Test pipeline with read_first."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT $1::int", (42,))
+            p.exec("SELECT $1::int", (42,))
             p.sync()
-            result = p.claim_one(t1)
+            result = p.read_first()
         assert result is not None
         assert result[0] == 42
         conn.close()
 
-    def test_pipeline_claim_one_no_results(self):
-        """Test pipeline claim_one with no results returns None."""
+    def test_pipeline_read_first_no_results(self):
+        """Test pipeline read_first with no results returns None."""
         conn = Conn(get_test_db_url())
         setup_test_table_sync(conn)
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT name FROM test_table WHERE age > $1", (1000,))
+            p.exec("SELECT name FROM test_table WHERE age > $1", (1000,))
             p.sync()
-            result = p.claim_one(t1)
+            result = p.read_first()
         assert result is None
         cleanup_test_table_sync(conn)
         conn.close()
 
-    def test_pipeline_claim_drop(self):
-        """Test pipeline with claim_drop."""
+    def test_pipeline_read_drop(self):
+        """Test pipeline with read_drop."""
         conn = Conn(get_test_db_url())
         setup_test_table_sync(conn)
         with conn.pipeline() as p:
-            t1 = p.exec(
+            p.exec(
                 "INSERT INTO test_table (name, age) VALUES ($1, $2)",
                 ("Alice", 30),
             )
             p.sync()
-            p.claim_drop(t1)
+            p.read_drop()
         # Verify the insert happened
         result = conn.query_first("SELECT name FROM test_table WHERE name = 'Alice'")
         assert result is not None
@@ -77,15 +77,15 @@ class TestSyncPipelineMultiple:
         """Test pipeline with multiple queries."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT 1::int", ())
-            t2 = p.exec("SELECT 2::int", ())
-            t3 = p.exec("SELECT 3::int", ())
-            t4 = p.exec("SELECT 4::int", ())
+            p.exec("SELECT 1::int", ())
+            p.exec("SELECT 2::int", ())
+            p.exec("SELECT 3::int", ())
+            p.exec("SELECT 4::int", ())
             p.sync()
-            r1 = p.claim_one(t1)
-            r2 = p.claim_one(t2)
-            r3 = p.claim_one(t3)
-            r4 = p.claim_one(t4)
+            r1 = p.read_first()
+            r2 = p.read_first()
+            r3 = p.read_first()
+            r4 = p.read_first()
         assert r1[0] == 1
         assert r2[0] == 2
         assert r3[0] == 3
@@ -97,19 +97,19 @@ class TestSyncPipelineMultiple:
         conn = Conn(get_test_db_url())
         setup_test_table_sync(conn)
         with conn.pipeline() as p:
-            t1 = p.exec(
+            p.exec(
                 "INSERT INTO test_table (name, age) VALUES ($1, $2)",
                 ("Alice", 30),
             )
-            t2 = p.exec(
+            p.exec(
                 "INSERT INTO test_table (name, age) VALUES ($1, $2)",
                 ("Bob", 25),
             )
-            t3 = p.exec("SELECT COUNT(*) FROM test_table", ())
+            p.exec("SELECT COUNT(*) FROM test_table", ())
             p.sync()
-            p.claim_drop(t1)
-            p.claim_drop(t2)
-            count = p.claim_one(t3)
+            p.read_drop()
+            p.read_drop()
+            count = p.read_first()
         assert count[0] == 2
         cleanup_test_table_sync(conn)
         conn.close()
@@ -118,21 +118,21 @@ class TestSyncPipelineMultiple:
 class TestSyncPipelineAsDict:
     """Test pipeline with as_dict parameter."""
 
-    def test_claim_one_as_dict(self):
-        """Test claim_one with as_dict=True returns dictionary."""
+    def test_read_first_as_dict(self):
+        """Test read_first with as_dict=True returns dictionary."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT 42 as answer, 'hello' as greeting", ())
+            p.exec("SELECT 42 as answer, 'hello' as greeting", ())
             p.sync()
-            result = p.claim_one(t1, as_dict=True)
+            result = p.read_first(as_dict=True)
         assert result is not None
         assert isinstance(result, dict)
         assert result["answer"] == 42
         assert result["greeting"] == "hello"
         conn.close()
 
-    def test_claim_collect_as_dict(self):
-        """Test claim_collect with as_dict=True returns list of dictionaries."""
+    def test_read_collect_as_dict(self):
+        """Test read_collect with as_dict=True returns list of dictionaries."""
         conn = Conn(get_test_db_url())
         setup_test_table_sync(conn)
         conn.exec_drop(
@@ -144,9 +144,9 @@ class TestSyncPipelineAsDict:
             ("Bob", 25),
         )
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT name, age FROM test_table ORDER BY age", ())
+            p.exec("SELECT name, age FROM test_table ORDER BY age", ())
             p.sync()
-            results = p.claim_collect(t1, as_dict=True)
+            results = p.read_collect(as_dict=True)
         assert len(results) == 2
         assert all(isinstance(r, dict) for r in results)
         assert results[0]["name"] == "Bob"
@@ -161,15 +161,15 @@ class TestSyncPipelineCleanup:
     """Test pipeline cleanup behavior."""
 
     def test_cleanup_on_exit(self):
-        """Test that unclaimed operations are cleaned up on exit."""
+        """Test that unread operations are cleaned up on exit."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT 1::int", ())
-            t2 = p.exec("SELECT 2::int", ())
+            p.exec("SELECT 1::int", ())
+            p.exec("SELECT 2::int", ())
             p.sync()
-            # Only claim t1, leave t2 unclaimed
-            p.claim_one(t1)
-            # __exit__ should drain t2
+            # Only read the first, leave the second unread
+            p.read_first()
+            # __exit__ should drain the second
         # Connection should still be usable after cleanup
         result = conn.query_first("SELECT 42 as answer")
         assert result[0] == 42
@@ -181,7 +181,7 @@ class TestSyncPipelineCleanup:
         with conn.pipeline() as p:
             p.exec("SELECT 1::int", ())
             p.exec("SELECT 2::int", ())
-            # No sync(), no claim - cleanup should handle this
+            # No sync(), no read - cleanup should handle this
         # Connection should still be usable after cleanup
         result = conn.query_first("SELECT 42 as answer")
         assert result[0] == 42
@@ -196,14 +196,14 @@ class TestSyncPipelineState:
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
             assert p.pending_count() == 0
-            t1 = p.exec("SELECT 1::int", ())
+            p.exec("SELECT 1::int", ())
             assert p.pending_count() == 1
-            t2 = p.exec("SELECT 2::int", ())
+            p.exec("SELECT 2::int", ())
             assert p.pending_count() == 2
             p.sync()
-            p.claim_one(t1)
+            p.read_first()
             assert p.pending_count() == 1
-            p.claim_one(t2)
+            p.read_first()
             assert p.pending_count() == 0
         conn.close()
 
@@ -212,10 +212,10 @@ class TestSyncPipelineState:
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
             assert p.is_aborted() is False
-            t1 = p.exec("SELECT 1::int", ())
+            p.exec("SELECT 1::int", ())
             p.sync()
             assert p.is_aborted() is False
-            p.claim_one(t1)
+            p.read_first()
             assert p.is_aborted() is False
         conn.close()
 
@@ -239,31 +239,15 @@ class TestSyncPipelineErrors:
                 p.__enter__()
         conn.close()
 
-    def test_claim_order_error(self):
-        """Test that claiming out of order raises an error."""
-        conn = Conn(get_test_db_url())
-        with conn.pipeline() as p:
-            t1 = p.exec("SELECT 1::int", ())
-            t2 = p.exec("SELECT 2::int", ())
-            p.sync()
-            # Try to claim t2 before t1 - should fail
-            with pytest.raises(Exception) as exc_info:
-                p.claim_one(t2)
-            assert "out of order" in str(exc_info.value).lower()
-            # Now claim in correct order should work
-            r1 = p.claim_one(t1)
-            assert r1[0] == 1
-        conn.close()
-
     def test_sql_error(self):
         """Test SQL error propagation in pipeline."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
-            t = p.exec("SELECT 1/0", ())
+            p.exec("SELECT 1/0", ())
             p.sync()
-            # Claiming should fail with division by zero
+            # Reading should fail with division by zero
             with pytest.raises(Exception) as exc_info:
-                p.claim_one(t)
+                p.read_first()
             assert "division by zero" in str(exc_info.value).lower()
         conn.close()
 
@@ -271,24 +255,24 @@ class TestSyncPipelineErrors:
         """Test pipeline abort state after error."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT 1::int", ())
-            t2 = p.exec("SELECT 1/0", ())  # This will fail
-            t3 = p.exec("SELECT 2::int", ())
+            p.exec("SELECT 1::int", ())
+            p.exec("SELECT 1/0", ())  # This will fail
+            p.exec("SELECT 2::int", ())
             p.sync()
 
             # First operation succeeds
-            r1 = p.claim_one(t1)
+            r1 = p.read_first()
             assert r1[0] == 1
             assert p.is_aborted() is False
 
-            # t2 fails - pipeline becomes aborted
+            # Second fails - pipeline becomes aborted
             with pytest.raises(Exception):
-                p.claim_one(t2)
+                p.read_first()
             assert p.is_aborted() is True
 
-            # Subsequent claims should also fail due to aborted state
+            # Subsequent reads should also fail due to aborted state
             with pytest.raises(Exception) as exc_info:
-                p.claim_one(t3)
+                p.read_first()
             assert "aborted" in str(exc_info.value).lower()
         conn.close()
 
@@ -300,9 +284,9 @@ class TestSyncPipelineAdvanced:
         """Test query with multiple rows."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
-            t = p.exec("SELECT * FROM (VALUES (1), (2), (3)) AS t(n)", ())
+            p.exec("SELECT * FROM (VALUES (1), (2), (3)) AS t(n)", ())
             p.sync()
-            results = p.claim_collect(t)
+            results = p.read_collect()
         assert len(results) == 3
         assert results[0][0] == 1
         assert results[1][0] == 2
@@ -313,9 +297,9 @@ class TestSyncPipelineAdvanced:
         """Test query returning no rows."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
-            t = p.exec("SELECT 1 WHERE false", ())
+            p.exec("SELECT 1 WHERE false", ())
             p.sync()
-            results = p.claim_collect(t)
+            results = p.read_collect()
         assert len(results) == 0
         conn.close()
 
@@ -325,11 +309,11 @@ class TestSyncPipelineAdvanced:
         # Prepare statement outside pipeline
         stmt = conn.prepare("SELECT $1::int * 2")
         with conn.pipeline() as p:
-            t1 = p.exec(stmt, (5,))
-            t2 = p.exec(stmt, (10,))
+            p.exec(stmt, (5,))
+            p.exec(stmt, (10,))
             p.sync()
-            r1 = p.claim_one(t1)
-            r2 = p.claim_one(t2)
+            r1 = p.read_first()
+            r2 = p.read_first()
         assert r1[0] == 10
         assert r2[0] == 20
         conn.close()
@@ -339,17 +323,17 @@ class TestSyncPipelineAdvanced:
         conn = Conn(get_test_db_url())
         setup_test_table_sync(conn)
         with conn.pipeline() as p:
-            t1 = p.exec(
+            p.exec(
                 "INSERT INTO test_table (name, age) VALUES ($1, $2) RETURNING id",
                 ("Alice", 30),
             )
-            t2 = p.exec(
+            p.exec(
                 "INSERT INTO test_table (name, age) VALUES ($1, $2) RETURNING id",
                 ("Bob", 25),
             )
             p.sync()
-            r1 = p.claim_one(t1)
-            r2 = p.claim_one(t2)
+            r1 = p.read_first()
+            r2 = p.read_first()
         assert r1 is not None
         assert r2 is not None
         # IDs should be sequential
@@ -369,41 +353,40 @@ class TestSyncPipelineAdvanced:
         conn.close()
 
 
-class TestSyncPipelineAutoSync:
-    """Test auto-sync behavior (claim without explicit sync)."""
+class TestSyncPipelineReadWithoutSync:
+    """Test reading results without sync()."""
 
-    def test_auto_sync_basic(self):
-        """Test basic auto-sync: claim without explicit sync()."""
+    def test_read_without_sync(self):
+        """Test results can be read without sync()."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT $1::int", (1,))
-            t2 = p.exec("SELECT $1::int", (2,))
-            # No explicit sync() - claim should auto-sync
-            r1 = p.claim_one(t1)
-            r2 = p.claim_one(t2)
+            p.exec("SELECT $1::int", (1,))
+            p.exec("SELECT $1::int", (2,))
+            r1 = p.read_first()
+            r2 = p.read_first()
         assert r1[0] == 1
         assert r2[0] == 2
         conn.close()
 
-    def test_interleaved_exec_claim(self):
-        """Test interleaved exec/claim pattern without explicit sync."""
+    def test_interleaved_exec_read(self):
+        """Test interleaved exec/read pattern without sync()."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
             # First batch of execs
-            t1 = p.exec("SELECT $1::int", (1,))
-            t2 = p.exec("SELECT $1::int", (2,))
+            p.exec("SELECT $1::int", (1,))
+            p.exec("SELECT $1::int", (2,))
 
-            # Claim first two (auto-syncs)
-            r1 = p.claim_one(t1)
-            r2 = p.claim_one(t2)
+            # Read first two
+            r1 = p.read_first()
+            r2 = p.read_first()
 
             # Second batch of execs
-            t3 = p.exec("SELECT $1::int", (3,))
-            t4 = p.exec("SELECT $1::int", (4,))
+            p.exec("SELECT $1::int", (3,))
+            p.exec("SELECT $1::int", (4,))
 
-            # Claim remaining (auto-syncs again)
-            r3 = p.claim_one(t3)
-            r4 = p.claim_one(t4)
+            # Read remaining
+            r3 = p.read_first()
+            r4 = p.read_first()
 
         assert r1[0] == 1
         assert r2[0] == 2
@@ -411,31 +394,29 @@ class TestSyncPipelineAutoSync:
         assert r4[0] == 4
         conn.close()
 
-    def test_partial_claim_then_exec(self):
-        """Test partial claims then more execs before claiming rest."""
+    def test_partial_read_then_exec(self):
+        """Test partial reads then more execs before reading rest."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
             # Queue 3 operations
-            t1 = p.exec("SELECT $1::int", (1,))
-            t2 = p.exec("SELECT $1::int", (2,))
-            t3 = p.exec("SELECT $1::int", (3,))
+            p.exec("SELECT $1::int", (1,))
+            p.exec("SELECT $1::int", (2,))
+            p.exec("SELECT $1::int", (3,))
 
-            # Claim only first one (auto-syncs all 3)
-            r1 = p.claim_one(t1)
+            # Read only first one
+            r1 = p.read_first()
 
-            # Queue more operations before claiming t2, t3
-            t4 = p.exec("SELECT $1::int", (4,))
-            t5 = p.exec("SELECT $1::int", (5,))
+            # Queue more operations before reading the rest
+            p.exec("SELECT $1::int", (4,))
+            p.exec("SELECT $1::int", (5,))
 
-            # Claim t2 (no sync needed, was synced with t1)
-            r2 = p.claim_one(t2)
+            r2 = p.read_first()
 
-            # Claim t3 - this should trigger sync for t4, t5
-            r3 = p.claim_one(t3)
+            r3 = p.read_first()
 
-            # Claim remaining
-            r4 = p.claim_one(t4)
-            r5 = p.claim_one(t5)
+            # Read remaining
+            r4 = p.read_first()
+            r5 = p.read_first()
 
         assert r1[0] == 1
         assert r2[0] == 2
@@ -445,13 +426,13 @@ class TestSyncPipelineAutoSync:
         conn.close()
 
     def test_complex_interleave(self):
-        """Test complex interleaving: exec, claim, exec, claim, exec, claim."""
+        """Test complex interleaving: exec, read, exec, read, exec, read."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
             results = []
             for i in range(1, 6):
-                t = p.exec("SELECT $1::int", (i,))
-                r = p.claim_one(t)
+                p.exec("SELECT $1::int", (i,))
+                r = p.read_first()
                 results.append(r[0])
         assert results == [1, 2, 3, 4, 5]
         conn.close()
@@ -461,34 +442,36 @@ class TestSyncPipelineErrorRecovery:
     """Test pipeline error recovery behavior."""
 
     def test_multiple_batches_with_error(self):
-        """Test multiple exec/claim batches with error in between."""
+        """Test multiple exec/read batches with error in between."""
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
             # First batch - all succeed
-            t1 = p.exec("SELECT $1::int", (1,))
-            t2 = p.exec("SELECT $1::int", (2,))
+            p.exec("SELECT $1::int", (1,))
+            p.exec("SELECT $1::int", (2,))
+            p.sync()
 
-            r1 = p.claim_one(t1)
-            r2 = p.claim_one(t2)
+            r1 = p.read_first()
+            r2 = p.read_first()
 
             assert r1[0] == 1
             assert r2[0] == 2
 
             # Second batch - has an error
-            t3 = p.exec("SELECT $1::int", (3,))
-            t4 = p.exec("SELECT 1/0", ())  # Error
-            t5 = p.exec("SELECT $1::int", (5,))
+            p.exec("SELECT $1::int", (3,))
+            p.exec("SELECT 1/0", ())  # Error
+            p.exec("SELECT $1::int", (5,))
+            p.sync()
 
-            r3 = p.claim_one(t3)
+            r3 = p.read_first()
             assert r3[0] == 3
 
-            # t4 fails
+            # Second fails
             with pytest.raises(Exception):
-                p.claim_one(t4)
+                p.read_first()
 
-            # t5 should fail due to aborted state
+            # Third should fail due to aborted state
             with pytest.raises(Exception) as exc_info:
-                p.claim_one(t5)
+                p.read_first()
             assert "aborted" in str(exc_info.value).lower()
 
         # Pipeline should recover after error via cleanup
@@ -503,16 +486,16 @@ class TestSyncPipelineErrorRecovery:
 
         # First pipeline with error
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT 1/0", ())
+            p.exec("SELECT 1/0", ())
             p.sync()
             with pytest.raises(Exception):
-                p.claim_one(t1)
+                p.read_first()
 
         # Second pipeline should work fine
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT $1::int", (100,))
+            p.exec("SELECT $1::int", (100,))
             p.sync()
-            r1 = p.claim_one(t1)
+            r1 = p.read_first()
         assert r1[0] == 100
         conn.close()
 
@@ -521,30 +504,47 @@ class TestSyncPipelineErrorRecovery:
         conn = Conn(get_test_db_url())
         with conn.pipeline() as p:
             # First batch - has an error in the middle
-            t1 = p.exec("SELECT $1::int", (1,))
-            t2 = p.exec("SELECT 1/0", ())  # Error
-            t3 = p.exec("SELECT $1::int", (3,))
+            p.exec("SELECT $1::int", (1,))
+            p.exec("SELECT 1/0", ())  # Error
+            p.exec("SELECT $1::int", (3,))
+            p.sync()
 
-            # Claim first batch
-            r1 = p.claim_one(t1)
+            # Read first batch
+            r1 = p.read_first()
             assert r1[0] == 1
 
-            # t2 fails
+            # Second fails
             with pytest.raises(Exception):
-                p.claim_one(t2)
+                p.read_first()
 
-            # t3 fails due to aborted
+            # Third fails due to aborted
             with pytest.raises(Exception):
-                p.claim_one(t3)
+                p.read_first()
 
-            # After consuming all claims from error batch,
+            # After reading everything up to the sync,
             # pipeline should recover and allow new batch
-            t4 = p.exec("SELECT $1::int", (4,))
-            t5 = p.exec("SELECT $1::int", (5,))
+            p.exec("SELECT $1::int", (4,))
+            p.exec("SELECT $1::int", (5,))
 
-            r4 = p.claim_one(t4)
-            r5 = p.claim_one(t5)
+            r4 = p.read_first()
+            r5 = p.read_first()
 
         assert r4[0] == 4
         assert r5[0] == 5
+        conn.close()
+
+    def test_error_without_sync_aborts_until_sync(self):
+        """Test the pipeline stays aborted after an error until sync()."""
+        conn = Conn(get_test_db_url())
+        with conn.pipeline() as p:
+            p.exec("SELECT 1/0")
+            with pytest.raises(Exception, match="division by zero"):
+                p.read_first()
+            p.exec("SELECT 1")
+            with pytest.raises(Exception, match="aborted"):
+                p.read_first()
+            p.sync()
+            p.exec("SELECT 2")
+            assert p.read_first() == (2,)
+        assert conn.query("SELECT 3") == [(3,)]
         conn.close()

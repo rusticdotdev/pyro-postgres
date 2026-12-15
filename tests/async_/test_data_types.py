@@ -3,6 +3,7 @@
 import datetime
 from decimal import Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -609,4 +610,310 @@ class TestAsyncRangeTypes:
         assert result[0] is True
         result = await conn.exec_first("SELECT 10 <@ $1::int4range", (range(10),))
         assert result[0] is False
+        await conn.close()
+
+
+class TestAsyncTypeConversions:
+    """Test async conversions that agree between text and binary results."""
+
+    @pytest.mark.asyncio
+    async def test_numeric_text_and_binary(self):
+        """Test NUMERIC values across digit group boundaries."""
+        conn = await Conn.new(get_test_db_url())
+        for text in (
+            "0",
+            "0.00",
+            "10000.00",
+            "100000.0",
+            "1000000000000",
+            "100.50",
+            "0.00001",
+            "0.00000000000000000001",
+            "-0.00012",
+            "-12345678901234567890.12345678901234567890",
+        ):
+            for method in ("query_first", "exec_first"):
+                result = await getattr(conn, method)(f"SELECT '{text}'::numeric")
+                assert str(result[0]) == str(Decimal(text))
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_numeric_special_values(self):
+        """Test NUMERIC NaN and infinities."""
+        conn = await Conn.new(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            result = await getattr(conn, method)(
+                "SELECT 'NaN'::numeric, 'Infinity'::numeric, '-Infinity'::numeric"
+            )
+            assert result[0].is_nan()
+            assert result[1:] == (Decimal("Infinity"), Decimal("-Infinity"))
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_number_params_to_numeric(self):
+        """Test float and Decimal parameters for NUMERIC."""
+        conn = await Conn.new(get_test_db_url())
+        for value, expected in (
+            (1.5, Decimal("1.5")),
+            (0.1, Decimal("0.1")),
+            (Decimal("10000.00"), Decimal("10000.00")),
+            (Decimal("1E-20"), Decimal("1E-20")),
+        ):
+            result = await conn.exec_first("SELECT $1::numeric", (value,))
+            assert result[0] == expected
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_int_param_to_float(self):
+        """Test int parameter for DOUBLE PRECISION."""
+        conn = await Conn.new(get_test_db_url())
+        assert await conn.exec_first("SELECT $1::float8", (5,)) == (5.0,)
+        with pytest.raises(PostgresError, match="not exactly representable"):
+            await conn.exec_first("SELECT $1::float8", (2**53 + 1,))
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_param_type_mismatch_rejected(self):
+        """Test parameters are rejected for types zero-postgres does not accept."""
+        conn = await Conn.new(get_test_db_url())
+        for value, casts in (
+            (True, ("int2", "int4", "int8", "numeric", "text")),
+            (5, ("numeric", "text", "bool")),
+            (2**64 - 1, ("numeric", "text")),
+            (b"abc", ("text", "varchar", "json", "jsonb", "uuid", "int4")),
+            (Decimal(1), ("int4", "float8", "text")),
+            (UUID(int=1), ("text", "bytea")),
+            (range(1, 5), ("text", "int4")),
+        ):
+            for cast in casts:
+                with pytest.raises(PostgresError, match="type mismatch"):
+                    await conn.exec_first(f"SELECT $1::{cast}", (value,))
+        assert await conn.query_first("SELECT 1") == (1,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_int_beyond_64_bits_rejected(self):
+        """Test int parameters outside the i64 and u64 ranges raise."""
+        conn = await Conn.new(get_test_db_url())
+        for value in (2**64, -(2**63) - 1):
+            for cast in ("int8", "numeric", "text"):
+                with pytest.raises(OverflowError):
+                    await conn.exec_first(f"SELECT $1::{cast}", (value,))
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_large_oid(self):
+        """Test OID above the int32 range."""
+        conn = await Conn.new(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            result = await getattr(conn, method)("SELECT 3000000000::oid")
+            assert result[0] == 3000000000
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_char(self):
+        """Test "char" type."""
+        conn = await Conn.new(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            result = await getattr(conn, method)("SELECT 'a'::\"char\"")
+            assert result[0] == "a"
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_unknown_type(self):
+        """Test a type without a Python counterpart is returned undecoded."""
+        conn = await Conn.new(get_test_db_url())
+        assert await conn.query_first("SELECT '10.0.0.1'::inet") == ("10.0.0.1",)
+        result = await conn.exec_first("SELECT '10.0.0.1'::inet")
+        assert isinstance(result[0], bytes)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_timetz_rejected(self):
+        """Test TIMETZ raises in both formats and as a parameter."""
+        conn = await Conn.new(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            with pytest.raises(PythonObjectCreationError, match="cast it to text"):
+                await getattr(conn, method)("SELECT '01:02:03.5+09'::timetz")
+        with pytest.raises(PostgresError, match="type mismatch"):
+            await conn.exec_first("SELECT $1::timetz", (datetime.time(1, 2, 3),))
+        result = await conn.exec_first("SELECT '01:02:03.5+09'::timetz::text")
+        assert result == ("01:02:03.5+09",)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_time_with_tzinfo_rejected(self):
+        """Test datetime.time with tzinfo raises."""
+        conn = await Conn.new(get_test_db_url())
+        for tzinfo in (datetime.UTC, ZoneInfo("Asia/Seoul")):
+            value = datetime.time(1, 2, 3, tzinfo=tzinfo)
+            for cast in ("time", "timetz"):
+                with pytest.raises(ValueError, match="remove its tzinfo"):
+                    await conn.exec_first(f"SELECT $1::{cast}", (value,))
+            async with conn.pipeline() as p:
+                with pytest.raises(ValueError, match="remove its tzinfo"):
+                    p.exec("SELECT $1", (value,))
+        await conn.close()
+
+
+class TestAsyncTimestamps:
+    """Test async timestamp and timestamptz handling."""
+
+    @pytest.mark.asyncio
+    async def test_timestamp_text_and_binary(self):
+        """Test TIMESTAMP before 2000 and at the limits of datetime."""
+        conn = await Conn.new(get_test_db_url())
+        for value in (
+            datetime.datetime(1999, 12, 31, 23, 0),
+            datetime.datetime(1969, 7, 20, 20, 17, 40, 123456),
+            datetime.datetime.min,
+            datetime.datetime.max,
+        ):
+            for method in ("query_first", "exec_first"):
+                result = await getattr(conn, method)(f"SELECT '{value}'::timestamp")
+                assert result[0] == value
+            assert await conn.exec_first("SELECT $1::timestamp", (value,)) == (value,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_timestamptz_text_and_binary(self):
+        """Test TIMESTAMPTZ is returned as a UTC datetime."""
+        conn = await Conn.new(get_test_db_url())
+        await conn.query_drop("SET TimeZone = 'Asia/Seoul'")
+        for value in (
+            datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC),
+            datetime.datetime(1999, 12, 31, 23, 0, tzinfo=datetime.UTC),
+            datetime.datetime(9999, 12, 31, tzinfo=datetime.UTC),
+            datetime.datetime.max.replace(tzinfo=datetime.UTC),
+        ):
+            for method in ("query_first", "exec_first"):
+                result = await getattr(conn, method)(f"SELECT '{value}'::timestamptz")
+                assert result[0] == value
+                assert result[0].tzinfo is datetime.UTC
+            assert await conn.exec_first("SELECT $1::timestamptz", (value,)) == (value,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_aware_datetime_param(self):
+        """Test aware datetime parameters keep their instant."""
+        conn = await Conn.new(get_test_db_url())
+        seoul = datetime.timezone(datetime.timedelta(hours=9))
+        new_york = ZoneInfo("America/New_York")
+        for value, expected in (
+            (datetime.datetime(2020, 1, 1, tzinfo=seoul), "2019-12-31 15:00:00"),
+            (
+                datetime.datetime(2020, 1, 1, tzinfo=ZoneInfo("Asia/Seoul")),
+                "2019-12-31 15:00:00",
+            ),
+            (
+                datetime.datetime(2020, 11, 1, 1, 30, tzinfo=new_york),
+                "2020-11-01 05:30:00",
+            ),
+            (
+                datetime.datetime(2020, 11, 1, 1, 30, fold=1, tzinfo=new_york),
+                "2020-11-01 06:30:00",
+            ),
+        ):
+            result = await conn.exec_first(
+                "SELECT ($1::timestamptz AT TIME ZONE 'UTC')::text", (value,)
+            )
+            assert result[0] == expected
+            async with conn.pipeline() as p:
+                p.exec("SELECT ($1 AT TIME ZONE 'UTC')::text", (value,))
+                await p.sync()
+                assert await p.read_first() == (expected,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_datetime_param_awareness_mismatch(self):
+        """Test naive and aware datetimes are rejected for the other type."""
+        conn = await Conn.new(get_test_db_url())
+        naive = datetime.datetime(2020, 1, 1)
+        aware = naive.replace(tzinfo=datetime.UTC)
+        with pytest.raises(PostgresError, match="naive datetime cannot be sent"):
+            await conn.exec_first("SELECT $1::timestamptz", (naive,))
+        with pytest.raises(PostgresError, match="timezone-aware datetime cannot"):
+            await conn.exec_first("SELECT $1::timestamp", (aware,))
+        assert await conn.query_first("SELECT 1") == (1,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_infinite_date_rejected(self):
+        """Test infinite dates and timestamps raise instead of returning a date."""
+        conn = await Conn.new(get_test_db_url())
+        for cast in ("date", "timestamp", "timestamptz"):
+            for value in ("infinity", "-infinity"):
+                for method in ("query_first", "exec_first"):
+                    with pytest.raises(PythonObjectCreationError):
+                        await getattr(conn, method)(f"SELECT '{value}'::{cast}")
+        assert await conn.query_first("SELECT 1") == (1,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_date_time_domain_param_rejected(self):
+        """Test date/time parameters for domain columns need a cast to the base type."""
+        conn = await Conn.new(get_test_db_url())
+        await conn.query_drop("CREATE DOMAIN pg_temp.day AS date")
+        await conn.query_drop("CREATE DOMAIN pg_temp.moment AS timestamptz")
+        await conn.query_drop(
+            "CREATE TEMP TABLE domain_test (d pg_temp.day, m pg_temp.moment)"
+        )
+        day = datetime.date(2020, 1, 1)
+        moment = datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC)
+        for column, value in (
+            ("d", day),
+            ("m", moment),
+            ("m", moment.replace(tzinfo=None)),
+        ):
+            with pytest.raises(PostgresError, match="type mismatch"):
+                await conn.exec_drop(
+                    f"INSERT INTO domain_test ({column}) VALUES ($1)", (value,)
+                )
+        await conn.exec_drop(
+            "INSERT INTO domain_test VALUES ($1::date, $2::timestamptz)", (day, moment)
+        )
+        assert await conn.query("SELECT d, m FROM domain_test") == [(day, moment)]
+        await conn.close()
+
+
+class TestAsyncIntervals:
+    """Test async interval handling."""
+
+    @pytest.mark.asyncio
+    async def test_interval_binary_result(self):
+        """Test INTERVAL values are converted exactly."""
+        conn = await Conn.new(get_test_db_url())
+        for text, expected in (
+            (
+                "1 day 02:03:04.000005",
+                datetime.timedelta(
+                    days=1, hours=2, minutes=3, seconds=4, microseconds=5
+                ),
+            ),
+            ("-1 day -00:00:00.000001", datetime.timedelta(days=-1, microseconds=-1)),
+            ("-00:00:00.5", datetime.timedelta(milliseconds=-500)),
+            ("1 day -01:00:00", datetime.timedelta(hours=23)),
+            ("100000000:00:00", datetime.timedelta(hours=100000000)),
+        ):
+            assert await conn.exec_first(f"SELECT '{text}'::interval") == (expected,)
+            result = await conn.exec_first("SELECT $1::interval", (expected,))
+            assert result[0] == expected
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_interval_with_months_rejected(self):
+        """Test INTERVAL with months raises."""
+        conn = await Conn.new(get_test_db_url())
+        with pytest.raises(PythonObjectCreationError, match="with 13 months"):
+            await conn.exec_first("SELECT '1 year 1 month 2 days'::interval")
+        assert await conn.query_first("SELECT 1") == (1,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_interval_text_result_rejected(self):
+        """Test INTERVAL in text format raises."""
+        conn = await Conn.new(get_test_db_url())
+        with pytest.raises(PythonObjectCreationError, match="use exec"):
+            await conn.query_first("SELECT '1 day'::interval")
+        assert await conn.query_first("SELECT 1") == (1,)
         await conn.close()

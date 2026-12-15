@@ -3,6 +3,8 @@ use parking_lot::MutexGuard;
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
 use pyo3::types::PyList;
+use zero_postgres::handler::ExtendedHandler;
+use zero_postgres::state::extended::PreparedStatement as ZeroPreparedStatement;
 use zero_postgres::sync::{Conn, Pipeline};
 
 use crate::error::{Error, PyroResult};
@@ -10,7 +12,6 @@ use crate::params::Params;
 use crate::statement::PreparedStatement;
 use crate::sync::conn::SyncConn;
 use crate::sync::handler::{DictHandler, DropHandler, TupleHandler};
-use crate::ticket::PyTicket;
 use crate::zero_params_adapter::ParamsAdapter;
 
 /// Pipeline mode for batching multiple queries.
@@ -19,11 +20,11 @@ use crate::zero_params_adapter::ParamsAdapter;
 ///
 /// ```python
 /// with conn.pipeline() as p:
-///     t1 = p.exec("SELECT $1::int", (1,))
-///     t2 = p.exec("SELECT $1::int", (2,))
+///     p.exec("SELECT $1::int", (1,))
+///     p.exec("SELECT $1::int", (2,))
 ///     p.sync()
-///     result1 = p.claim_one(t1)
-///     result2 = p.claim_collect(t2)
+///     result1 = p.read_first()
+///     result2 = p.read_collect()
 /// ```
 #[pyclass(module = "pyro_postgres.sync", name = "Pipeline", unsendable)]
 pub struct SyncPipeline {
@@ -32,8 +33,8 @@ pub struct SyncPipeline {
     // SAFETY: The guard keeps the Mutex locked, and Py<SyncConn> keeps SyncConn alive.
     // Pipeline is dropped before guard in cleanup().
     pub(crate) guard: Option<MutexGuard<'static, Option<Conn>>>,
-    pub(crate) pipeline: Option<Pipeline<'static>>,
-    /// Statements stored here to ensure they outlive their tickets.
+    pub(crate) pipeline: Option<Pipeline<'static, 'static>>,
+    /// Statements stored here to ensure they outlive the pipeline.
     pub(crate) statements: Vec<Py<PreparedStatement>>,
     pub(crate) entered: bool,
 }
@@ -80,7 +81,7 @@ impl SyncPipeline {
 
         let pipeline = Pipeline::new(conn);
         // SAFETY: Same reasoning as above for the lifetime transmute
-        let pipeline: Pipeline<'static> = unsafe { std::mem::transmute(pipeline) };
+        let pipeline: Pipeline<'static, 'static> = unsafe { std::mem::transmute(pipeline) };
 
         slf.pipeline = Some(pipeline);
         slf.entered = true;
@@ -102,24 +103,19 @@ impl SyncPipeline {
     /// Queue a statement execution.
     ///
     /// Accepts either a SQL query string or a prepared `PreparedStatement`.
-    /// Returns a `Ticket` that must be claimed later using `claim_one`, `claim_collect`, or `claim_drop`.
     #[pyo3(signature = (query, params=Params::default()))]
     fn exec(
         &mut self,
         query: Either<PyBackedStr, Py<PreparedStatement>>,
         params: Params,
-    ) -> PyroResult<PyTicket> {
+    ) -> PyroResult<()> {
         let pipeline = self.pipeline.as_mut().ok_or(Error::IncorrectApiUsageError(
             "Pipeline not entered - use 'with conn.pipeline() as p:'",
         ))?;
 
         let params_adapter = ParamsAdapter::new(&params);
         match query {
-            Either::Left(sql) => {
-                let ticket = pipeline.exec(&*sql, params_adapter)?;
-                // SAFETY: SQL tickets have no stmt reference
-                Ok(unsafe { PyTicket::new(ticket) })
-            }
+            Either::Left(sql) => pipeline.exec(sql.to_string(), params_adapter)?,
             Either::Right(stmt_py) => {
                 // Store the statement to keep it alive
                 self.statements.push(stmt_py);
@@ -132,17 +128,19 @@ impl SyncPipeline {
                     .ok_or(crate::error::Error::LibraryBug("just pushed"))?
                     .get()
                     .inner;
-                let ticket = pipeline.exec(stmt_ref, params_adapter)?;
                 // SAFETY: The stmt reference points to a PreparedStatement stored in
                 // self.statements, which lives until pipeline cleanup.
-                Ok(unsafe { PyTicket::new(ticket) })
+                let stmt_ref: &'static ZeroPreparedStatement =
+                    unsafe { std::mem::transmute(stmt_ref) };
+                pipeline.exec(stmt_ref, params_adapter)?;
             }
         }
+        Ok(())
     }
 
     /// Send SYNC message to establish transaction boundary.
     ///
-    /// After calling `sync()`, you must claim all queued operations in order.
+    /// After calling `sync()`, you must read all queued operations in order.
     fn sync(&mut self) -> PyroResult<()> {
         let pipeline = self.pipeline.as_mut().ok_or(Error::IncorrectApiUsageError(
             "Pipeline not entered - use 'with conn.pipeline() as p:'",
@@ -152,23 +150,14 @@ impl SyncPipeline {
         Ok(())
     }
 
-    /// Claim and return just the first row (or None).
+    /// Read and return just the first row (or None).
     ///
-    /// Results must be claimed in the same order they were queued.
-    #[pyo3(signature = (ticket, *, as_dict=false))]
-    fn claim_one(
-        &mut self,
-        py: Python<'_>,
-        ticket: &PyTicket,
-        as_dict: bool,
-    ) -> PyroResult<Option<Py<PyAny>>> {
-        let pipeline = self.pipeline.as_mut().ok_or(Error::IncorrectApiUsageError(
-            "Pipeline not entered - use 'with conn.pipeline() as p:'",
-        ))?;
-
+    /// Results must be read in the same order they were queued.
+    #[pyo3(signature = (*, as_dict=false))]
+    fn read_first(&mut self, py: Python<'_>, as_dict: bool) -> PyroResult<Option<Py<PyAny>>> {
         if as_dict {
             let mut handler = DictHandler::new(py);
-            pipeline.claim(ticket.inner, &mut handler)?;
+            read(self, &mut handler)?;
             let rows = handler.into_rows();
             Ok(if rows.bind(py).len() > 0 {
                 Some(rows.bind(py).get_item(0)?.unbind())
@@ -177,7 +166,7 @@ impl SyncPipeline {
             })
         } else {
             let mut handler = TupleHandler::new(py);
-            pipeline.claim(ticket.inner, &mut handler)?;
+            read(self, &mut handler)?;
             let rows = handler.into_rows();
             Ok(if rows.bind(py).len() > 0 {
                 Some(rows.bind(py).get_item(0)?.unbind())
@@ -187,45 +176,32 @@ impl SyncPipeline {
         }
     }
 
-    /// Claim and collect all rows.
+    /// Read and collect all rows.
     ///
-    /// Results must be claimed in the same order they were queued.
-    #[pyo3(signature = (ticket, *, as_dict=false))]
-    fn claim_collect(
-        &mut self,
-        py: Python<'_>,
-        ticket: &PyTicket,
-        as_dict: bool,
-    ) -> PyroResult<Py<PyList>> {
-        let pipeline = self.pipeline.as_mut().ok_or(Error::IncorrectApiUsageError(
-            "Pipeline not entered - use 'with conn.pipeline() as p:'",
-        ))?;
-
+    /// Results must be read in the same order they were queued.
+    #[pyo3(signature = (*, as_dict=false))]
+    fn read_collect(&mut self, py: Python<'_>, as_dict: bool) -> PyroResult<Py<PyList>> {
         if as_dict {
             let mut handler = DictHandler::new(py);
-            pipeline.claim(ticket.inner, &mut handler)?;
+            read(self, &mut handler)?;
             Ok(handler.into_rows())
         } else {
             let mut handler = TupleHandler::new(py);
-            pipeline.claim(ticket.inner, &mut handler)?;
+            read(self, &mut handler)?;
             Ok(handler.into_rows())
         }
     }
 
-    /// Claim and discard all rows.
+    /// Read and discard all rows.
     ///
-    /// Results must be claimed in the same order they were queued.
-    fn claim_drop(&mut self, ticket: &PyTicket) -> PyroResult<()> {
-        let pipeline = self.pipeline.as_mut().ok_or(Error::IncorrectApiUsageError(
-            "Pipeline not entered - use 'with conn.pipeline() as p:'",
-        ))?;
-
+    /// Results must be read in the same order they were queued.
+    fn read_drop(&mut self) -> PyroResult<()> {
         let mut handler = DropHandler::default();
-        pipeline.claim(ticket.inner, &mut handler)?;
+        read(self, &mut handler)?;
         Ok(())
     }
 
-    /// Returns the number of operations that have been queued but not yet claimed.
+    /// Returns the number of operations that have been queued but not yet read.
     fn pending_count(&self) -> PyroResult<usize> {
         let pipeline = self.pipeline.as_ref().ok_or(Error::IncorrectApiUsageError(
             "Pipeline not entered - use 'with conn.pipeline() as p:'",
@@ -242,19 +218,20 @@ impl SyncPipeline {
 
         Ok(pipeline.is_aborted())
     }
+}
 
-    /// Claim and collect all rows (alias for `claim_collect`).
-    ///
-    /// Results must be claimed in the same order they were queued.
-    #[pyo3(signature = (ticket, *, as_dict=false))]
-    fn claim(
-        &mut self,
-        py: Python<'_>,
-        ticket: &PyTicket,
-        as_dict: bool,
-    ) -> PyroResult<Py<PyList>> {
-        self.claim_collect(py, ticket, as_dict)
-    }
+fn read<H: ExtendedHandler<Error = Error>>(
+    sync_pipeline: &mut SyncPipeline,
+    handler: &mut H,
+) -> PyroResult<()> {
+    let pipeline = sync_pipeline
+        .pipeline
+        .as_mut()
+        .ok_or(Error::IncorrectApiUsageError(
+            "Pipeline not entered - use 'with conn.pipeline() as p:'",
+        ))?;
+
+    pipeline.read(handler)
 }
 
 impl Drop for SyncPipeline {

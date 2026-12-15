@@ -22,7 +22,7 @@ pub struct FetchRequest {
 ///
 /// This allows iterative row fetching within an `exec_portal` callback.
 /// The portal communicates with the async runtime via channels.
-#[pyclass(module = "pyro_postgres.async_", name = "UnnamedPortal", unsendable)]
+#[pyclass(module = "pyro_postgres.async_", name = "UnnamedPortal")]
 pub struct AsyncUnnamedPortal {
     /// Channel to send fetch requests to the async runtime
     pub(crate) request_tx: mpsc::Sender<FetchRequest>,

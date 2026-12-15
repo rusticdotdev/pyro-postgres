@@ -95,7 +95,7 @@ impl Opts {
     /// # Arguments
     /// * `password` - The password
     fn password(mut self_: PyRefMut<Self>, password: Option<String>) -> PyRefMut<Self> {
-        self_.inner.password = password;
+        self_.inner.password = password.map(String::into_bytes);
         self_
     }
 
@@ -134,18 +134,6 @@ impl Opts {
             }
         };
         Ok(self_)
-    }
-
-    /// Enable or disable automatic upgrade from TCP to Unix socket.
-    ///
-    /// When enabled and connected via TCP to loopback, the driver will query
-    /// `unix_socket_directories` and reconnect using the Unix socket for better performance.
-    ///
-    /// # Arguments
-    /// * `enable` - Whether to enable upgrade to Unix socket (default: true)
-    fn upgrade_to_unix_socket(mut self_: PyRefMut<Self>, enable: bool) -> PyRefMut<Self> {
-        self_.inner.upgrade_to_unix_socket = enable;
-        self_
     }
 
     /// Set the maximum number of idle connections in the pool.

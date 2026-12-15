@@ -86,15 +86,6 @@ class Opts:
         """
         ...
 
-    def upgrade_to_unix_socket(self, enable: bool) -> "Opts":
-        """
-        Enable or disable automatic upgrade from TCP to Unix socket.
-
-        When enabled and connected via TCP to loopback, the driver will query
-        `unix_socket_directories` and reconnect using the Unix socket for better performance.
-        """
-        ...
-
     def pool_max_idle_conn(self, count: int) -> "Opts":
         """Set the maximum number of idle connections in the pool (default: 100)."""
         ...
@@ -193,27 +184,17 @@ class PreparedStatement:
 
     # Or use with pipeline
     async with conn.pipeline() as p:
-        t1 = p.exec(prepared, ("Alice",))
-        t2 = p.exec(prepared, ("Bob",))
+        p.exec(prepared, ("Alice",))
+        p.exec(prepared, ("Bob",))
         await p.sync()
-        await p.claim_drop(t1)
-        await p.claim_drop(t2)
+        await p.read_drop()
+        await p.read_drop()
     ```
     """
 
     ...
 
 Statement = str | PreparedStatement
-
-class Ticket:
-    """
-    A ticket representing a queued pipeline operation.
-
-    Created by `Pipeline.exec()` and used to claim results after `Pipeline.sync()`.
-    Tickets must be claimed in the order they were created.
-    """
-
-    ...
 
 class Json:
     """

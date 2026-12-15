@@ -59,11 +59,11 @@ impl SyncConn {
     /// Use as a context manager:
     /// ```python
     /// with conn.pipeline() as p:
-    ///     t1 = p.exec("SELECT $1::int", (1,))
-    ///     t2 = p.exec("SELECT $1::int", (2,))
+    ///     p.exec("SELECT $1::int", (1,))
+    ///     p.exec("SELECT $1::int", (2,))
     ///     p.sync()
-    ///     result1 = p.claim_one(t1)
-    ///     result2 = p.claim_collect(t2)
+    ///     result1 = p.read_first()
+    ///     result2 = p.read_collect()
     /// ```
     fn pipeline(slf: Py<Self>) -> SyncPipeline {
         SyncPipeline {
@@ -291,7 +291,7 @@ impl SyncConn {
     ) -> PyroResult<()> {
         let mut guard = self.inner.lock();
         let conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
-        let adapters: Vec<_> = params_list.iter().map(ParamsAdapter::new).collect();
+        let adapters = ParamsAdapter::for_batch(&params_list);
 
         match stmt {
             Either::Left(query) => {
@@ -347,12 +347,11 @@ impl SyncConn {
                         // SAFETY: portal_ptr is from a valid mutable reference, so non-null
                         portal: unsafe { std::ptr::NonNull::new_unchecked(portal_ptr) },
                     };
-                    let py_portal_obj = Py::new(py, py_portal)
-                        .map_err(|e| zero_postgres::Error::Decode(e.to_string()))?;
+                    let py_portal_obj = Py::new(py, py_portal).map_err(Error::from_decode_error)?;
                     let result = callback
                         .call1(py, (py_portal_obj,))
-                        .map_err(|e| zero_postgres::Error::Decode(e.to_string()))?;
-                    Ok(result)
+                        .map_err(Error::CallbackError)?;
+                    Ok::<_, Error>(result)
                 })?)
             }
             Either::Right(prepared) => {
@@ -367,12 +366,11 @@ impl SyncConn {
                         // SAFETY: portal_ptr is from a valid mutable reference, so non-null
                         portal: unsafe { std::ptr::NonNull::new_unchecked(portal_ptr) },
                     };
-                    let py_portal_obj = Py::new(py, py_portal)
-                        .map_err(|e| zero_postgres::Error::Decode(e.to_string()))?;
+                    let py_portal_obj = Py::new(py, py_portal).map_err(Error::from_decode_error)?;
                     let result = callback
                         .call1(py, (py_portal_obj,))
-                        .map_err(|e| zero_postgres::Error::Decode(e.to_string()))?;
-                    Ok(result)
+                        .map_err(Error::CallbackError)?;
+                    Ok::<_, Error>(result)
                 })?)
             }
         }

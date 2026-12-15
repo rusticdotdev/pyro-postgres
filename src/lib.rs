@@ -15,7 +15,6 @@ pub mod params;
 pub mod py_imports;
 pub mod statement;
 pub mod sync;
-pub mod ticket;
 pub mod tokio_thread;
 pub mod util;
 pub mod value;
@@ -27,7 +26,6 @@ use crate::{
     isolation_level::IsolationLevel,
     opts::Opts,
     statement::PreparedStatement,
-    ticket::PyTicket,
     util::PyroFuture,
     value::{PyJson, PyJsonb},
 };
@@ -65,9 +63,6 @@ mod pyro_postgres {
 
     #[pymodule_export]
     use super::PreparedStatement;
-
-    #[pymodule_export]
-    use super::PyTicket;
 
     #[pymodule]
     mod error {
@@ -151,7 +146,6 @@ mod pyro_postgres {
 
         Python::attach(|py| {
             m.add("Opts", py.get_type::<Opts>())?;
-            m.add("Ticket", py.get_type::<PyTicket>())?;
             m.add("Json", py.get_type::<PyJson>())?;
             m.add("Jsonb", py.get_type::<PyJsonb>())?;
             m.add("Statement", py.get_type::<PreparedStatement>())?;

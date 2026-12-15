@@ -178,13 +178,11 @@ async def insert_pyro_async_pipeline(conn, n):
     for batch_start in range(0, n, batch_size):
         batch_end = min(batch_start + batch_size, n)
         async with conn.pipeline() as p:
-            tickets = []
             for i in range(batch_start, batch_end):
-                ticket = p.exec(stmt, DATA[i % 10000])
-                tickets.append(ticket)
+                p.exec(stmt, DATA[i % 10000])
             await p.sync()
-            for ticket in tickets:
-                await p.claim_drop(ticket)
+            for _ in range(batch_start, batch_end):
+                await p.read_drop()
 
 
 async def insert_pyro_async_batch(conn, n):
@@ -216,13 +214,11 @@ def insert_pyro_sync_pipeline(conn, n):
     for batch_start in range(0, n, batch_size):
         batch_end = min(batch_start + batch_size, n)
         with conn.pipeline() as p:
-            tickets = []
             for i in range(batch_start, batch_end):
-                ticket = p.exec(stmt, DATA[i % 10000])
-                tickets.append(ticket)
+                p.exec(stmt, DATA[i % 10000])
             p.sync()
-            for ticket in tickets:
-                p.claim_drop(ticket)
+            for _ in range(batch_start, batch_end):
+                p.read_drop()
 
 
 def insert_pyro_sync_batch(conn, n):
@@ -340,13 +336,11 @@ async def select_pyro_async_pipeline(conn, n):
     """Select n rows using pipeline mode with point queries"""
     stmt = await conn.prepare("SELECT * FROM benchmark_test WHERE id = $1")
     async with conn.pipeline() as p:
-        tickets = []
         for i in range(1, n + 1):
-            ticket = p.exec(stmt, (i,))
-            tickets.append(ticket)
+            p.exec(stmt, (i,))
         await p.sync()
-        for ticket in tickets:
-            await p.claim(ticket)
+        for _ in range(n):
+            await p.read_collect()
 
 
 async def select_pyro_async_batch(conn, n):
@@ -363,13 +357,11 @@ def select_pyro_sync_pipeline(conn, n):
     """Select n rows using pipeline mode with point queries"""
     stmt = conn.prepare("SELECT * FROM benchmark_test WHERE id = $1")
     with conn.pipeline() as p:
-        tickets = []
         for i in range(1, n + 1):
-            ticket = p.exec(stmt, (i,))
-            tickets.append(ticket)
+            p.exec(stmt, (i,))
         p.sync()
-        for ticket in tickets:
-            p.claim(ticket)
+        for _ in range(n):
+            p.read_collect()
 
 
 def select_pyro_sync_batch(conn, n):

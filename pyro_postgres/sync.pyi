@@ -9,7 +9,6 @@ from pyro_postgres import (
     Params,
     PreparedStatement,
     Statement,
-    Ticket,
 )
 
 T = TypeVar("T")
@@ -165,16 +164,16 @@ class Pipeline:
 
     Created via `conn.pipeline()` and used as a context manager.
     Pipeline mode allows sending multiple queries without waiting for responses,
-    then syncing and claiming results in order.
+    then syncing and reading results in order.
 
     Example:
         ```python
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT $1::int", (1,))
-            t2 = p.exec("SELECT $1::int", (2,))
+            p.exec("SELECT $1::int", (1,))
+            p.exec("SELECT $1::int", (2,))
             p.sync()
-            result1 = p.claim_one(t1)
-            result2 = p.claim_collect(t2)
+            result1 = p.read_first()
+            result2 = p.read_collect()
         ```
     """
 
@@ -185,19 +184,15 @@ class Pipeline:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> bool: ...
-    def exec(self, query: Statement, params: Params = ()) -> Ticket:
+    def exec(self, query: Statement, params: Params = ()) -> None:
         """
         Queue a statement execution.
 
         Accepts either a SQL query string or a PreparedStatement.
-        Returns a Ticket that must be claimed later using claim_one, claim_collect, or claim_drop.
 
         Args:
             query: SQL query string or PreparedStatement.
             params: Query parameters.
-
-        Returns:
-            A Ticket to claim results after sync().
         """
         ...
 
@@ -205,28 +200,25 @@ class Pipeline:
         """
         Send SYNC message to establish transaction boundary.
 
-        After calling sync(), you must claim all queued operations in order.
+        After calling sync(), you must read all queued operations in order.
         """
         ...
 
     @overload
-    def claim_one(
-        self, ticket: Ticket, *, as_dict: Literal[False] = False
+    def read_first(
+        self, *, as_dict: Literal[False] = False
     ) -> tuple[Any, ...] | None: ...
     @overload
-    def claim_one(
-        self, ticket: Ticket, *, as_dict: Literal[True]
-    ) -> dict[str, Any] | None: ...
-    def claim_one(
-        self, ticket: Ticket, *, as_dict: bool = False
+    def read_first(self, *, as_dict: Literal[True]) -> dict[str, Any] | None: ...
+    def read_first(
+        self, *, as_dict: bool = False
     ) -> tuple[Any, ...] | dict[str, Any] | None:
         """
-        Claim and return just the first row (or None).
+        Read and return just the first row (or None).
 
-        Results must be claimed in the same order they were queued.
+        Results must be read in the same order they were queued.
 
         Args:
-            ticket: The ticket from exec().
             as_dict: If True, return row as dictionary.
 
         Returns:
@@ -235,23 +227,20 @@ class Pipeline:
         ...
 
     @overload
-    def claim_collect(
-        self, ticket: Ticket, *, as_dict: Literal[False] = False
+    def read_collect(
+        self, *, as_dict: Literal[False] = False
     ) -> list[tuple[Any, ...]]: ...
     @overload
-    def claim_collect(
-        self, ticket: Ticket, *, as_dict: Literal[True]
-    ) -> list[dict[str, Any]]: ...
-    def claim_collect(
-        self, ticket: Ticket, *, as_dict: bool = False
+    def read_collect(self, *, as_dict: Literal[True]) -> list[dict[str, Any]]: ...
+    def read_collect(
+        self, *, as_dict: bool = False
     ) -> list[tuple[Any, ...]] | list[dict[str, Any]]:
         """
-        Claim and collect all rows.
+        Read and collect all rows.
 
-        Results must be claimed in the same order they were queued.
+        Results must be read in the same order they were queued.
 
         Args:
-            ticket: The ticket from exec().
             as_dict: If True, return rows as dictionaries.
 
         Returns:
@@ -259,45 +248,17 @@ class Pipeline:
         """
         ...
 
-    def claim_drop(self, ticket: Ticket) -> None:
+    def read_drop(self) -> None:
         """
-        Claim and discard all rows.
+        Read and discard all rows.
 
-        Results must be claimed in the same order they were queued.
-
-        Args:
-            ticket: The ticket from exec().
-        """
-        ...
-
-    @overload
-    def claim(
-        self, ticket: Ticket, *, as_dict: Literal[False] = False
-    ) -> list[tuple[Any, ...]]: ...
-    @overload
-    def claim(
-        self, ticket: Ticket, *, as_dict: Literal[True]
-    ) -> list[dict[str, Any]]: ...
-    def claim(
-        self, ticket: Ticket, *, as_dict: bool = False
-    ) -> list[tuple[Any, ...]] | list[dict[str, Any]]:
-        """
-        Claim and collect all rows (alias for claim_collect).
-
-        Results must be claimed in the same order they were queued.
-
-        Args:
-            ticket: The ticket from exec().
-            as_dict: If True, return rows as dictionaries.
-
-        Returns:
-            List of rows.
+        Results must be read in the same order they were queued.
         """
         ...
 
     def pending_count(self) -> int:
         """
-        Returns the number of operations that have been queued but not yet claimed.
+        Returns the number of operations that have been queued but not yet read.
         """
         ...
 
@@ -345,11 +306,11 @@ class Conn:
         Use as a context manager:
         ```python
         with conn.pipeline() as p:
-            t1 = p.exec("SELECT $1::int", (1,))
-            t2 = p.exec("SELECT $1::int", (2,))
+            p.exec("SELECT $1::int", (1,))
+            p.exec("SELECT $1::int", (2,))
             p.sync()
-            result1 = p.claim_one(t1)
-            result2 = p.claim_collect(t2)
+            result1 = p.read_first()
+            result2 = p.read_collect()
         ```
         """
         ...
