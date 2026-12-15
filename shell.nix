@@ -4,7 +4,7 @@
 
 pkgs.mkShell {
   packages = with pkgs; [
-    (python313.withPackages (
+    (python3.withPackages (
       ps: with ps; [
         # runtime dependencies
         greenlet
@@ -24,8 +24,6 @@ pkgs.mkShell {
     ))
 
     # system dependencies
-    openssl
-    pkg-config
     gnuplot
     maturin
   ];
