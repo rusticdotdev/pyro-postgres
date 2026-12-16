@@ -2,11 +2,20 @@
 
 import datetime
 from decimal import Decimal
+from ipaddress import (
+    IPv4Address,
+    IPv4Interface,
+    IPv4Network,
+    IPv6Address,
+    IPv6Interface,
+    IPv6Network,
+)
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import pytest
 
+from pyro_postgres import BitString
 from pyro_postgres.error import PostgresError
 from pyro_postgres.sync import Conn
 
@@ -656,8 +665,8 @@ class TestSyncTypeConversions:
     def test_unknown_type(self):
         """Test a type without a Python counterpart is returned undecoded."""
         conn = Conn(get_test_db_url())
-        assert conn.query_first("SELECT '10.0.0.1'::inet") == ("10.0.0.1",)
-        result = conn.exec_first("SELECT '10.0.0.1'::inet")
+        assert conn.query_first("SELECT '(1,2)'::point") == ("(1,2)",)
+        result = conn.exec_first("SELECT '(1,2)'::point")
         assert isinstance(result[0], bytes)
         conn.close()
 
@@ -838,4 +847,362 @@ class TestSyncIntervals:
         with pytest.raises(PostgresError, match="use exec"):
             conn.query_first("SELECT '1 day'::interval")
         assert conn.query_first("SELECT 1") == (1,)
+        conn.close()
+
+
+class TestSyncBitStrings:
+    """Test BIT and VARBIT results."""
+
+    def test_bit_string_result(self):
+        """Test BitString accessors for values from both formats."""
+        conn = Conn(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            for cast, text, raw in (
+                ("bit(3)", "101", b"\xa0"),
+                ("bit(8)", "10100000", b"\xa0"),
+                ("varbit", "", b""),
+                ("varbit", "0", b"\x00"),
+                ("varbit", "1" * 8, b"\xff"),
+                ("varbit", "0" * 8 + "1", b"\x00\x80"),
+                ("varbit", "10" * 5000, b"\xaa" * 1250),
+            ):
+                (value,) = getattr(conn, method)(f"SELECT B'{text}'::{cast}")
+                assert isinstance(value, BitString)
+                assert str(value) == text
+                assert repr(value) == f"BitString('{text}')"
+                assert bytes(value) == raw
+                assert len(value) == len(text)
+                assert [value.get(i) for i in range(len(text))] == [
+                    bit == "1" for bit in text
+                ]
+            assert getattr(conn, method)("SELECT NULL::bit(3)") == (None,)
+        conn.close()
+
+    def test_bit_string_get_out_of_range(self):
+        """Test get() past the bit length, including padding bits, returns None."""
+        conn = Conn(get_test_db_url())
+        (value,) = conn.exec_first("SELECT B'101'")
+        for bit_index in (3, 7, 8, 2**32):
+            assert value.get(bit_index) is None
+        for bit_index in (-1, 2**64):
+            with pytest.raises(OverflowError):
+                value.get(bit_index)
+        with pytest.raises(TypeError):
+            value.get("0")
+        conn.close()
+
+    def test_bit_string_equality(self):
+        """Test equality and hash take the bit length into account."""
+        conn = Conn(get_test_db_url())
+        sql = "SELECT B'101', B'101'::varbit, B'10100000', B'100'"
+        text_row = conn.query_first(sql)
+        binary_row = conn.exec_first(sql)
+        assert text_row == binary_row
+        bit, varbit, padded, different = binary_row
+        assert bit == varbit
+        assert hash(bit) == hash(varbit)
+        assert bit != padded
+        assert bit != different
+        assert bit != "101"
+        assert len({*text_row, *binary_row}) == 3
+        conn.close()
+
+
+class TestSyncXmlAndJsonPath:
+    """Test XML and JSONPATH results."""
+
+    def test_xml_and_jsonpath_result(self):
+        """Test XML and JSONPATH are decoded as str in both formats."""
+        conn = Conn(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            result = getattr(conn, method)(
+                "SELECT '<a>\u00e9</a>'::xml, '$.a'::jsonpath, NULL::xml, NULL::jsonpath"
+            )
+            assert result == ("<a>\u00e9</a>", '$."a"', None, None)
+        conn.close()
+
+
+class TestSyncSystemIdentifiers:
+    """Test XID, CID, XID8 and OID8 results."""
+
+    def test_system_identifier_result(self):
+        """Test transaction and command identifiers at their unsigned bounds."""
+        conn = Conn(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            for cast, maximum in (
+                ("xid", 2**32 - 1),
+                ("cid", 2**32 - 1),
+                ("xid8", 2**64 - 1),
+            ):
+                for value in (0, 5, maximum):
+                    result = getattr(conn, method)(f"SELECT '{value}'::{cast}")
+                    assert result == (value,)
+                    assert type(result[0]) is int
+                assert getattr(conn, method)(f"SELECT NULL::{cast}") == (None,)
+        conn.close()
+
+    def test_oid8_result(self):
+        """Test OID8 at its unsigned bounds."""
+        conn = Conn(get_test_db_url())
+        (exists,) = conn.query_first("SELECT to_regtype('oid8') IS NOT NULL")
+        if not exists:
+            conn.close()
+            pytest.skip("the server has no oid8 type")
+        for method in ("query_first", "exec_first"):
+            for value in (0, 5, 2**64 - 1):
+                result = getattr(conn, method)(f"SELECT '{value}'::oid8")
+                assert result == (value,)
+        conn.close()
+
+    def test_pg_lsn_result(self):
+        """Test PG_LSN is int in binary format and the server's text in text format."""
+        conn = Conn(get_test_db_url())
+        for text, value in (
+            ("0/0", 0),
+            ("0/16B3748", 23803720),
+            ("1/0", 2**32),
+            ("FFFFFFFF/FFFFFFFF", 2**64 - 1),
+        ):
+            sql = f"SELECT '{text}'::pg_lsn, NULL::pg_lsn"
+            (name,) = conn.query_first(f"SELECT '{text}'::pg_lsn::text")
+            result = conn.exec_first(sql)
+            assert result == (value, None)
+            assert type(result[0]) is int
+            assert conn.query_first(sql) == (name, None)
+        conn.close()
+
+
+class TestSyncVoid:
+    """Test VOID results."""
+
+    def test_void_result(self):
+        """Test VOID is None for both NULL and non-NULL values."""
+        conn = Conn(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            result = getattr(conn, method)("SELECT pg_sleep(0), pg_sleep(NULL), 1")
+            assert result == (None, None, 1)
+        conn.close()
+
+
+class TestSyncNetworkTypes:
+    """Test INET, CIDR, MACADDR and MACADDR8 results."""
+
+    def test_inet_result(self):
+        """Test INET is an address, or an interface when it has a prefix."""
+        conn = Conn(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            for text, expected in (
+                ("0.0.0.0", IPv4Address("0.0.0.0")),
+                ("255.255.255.255", IPv4Address("255.255.255.255")),
+                ("10.0.0.1/32", IPv4Address("10.0.0.1")),
+                ("10.0.0.1/31", IPv4Interface("10.0.0.1/31")),
+                ("10.0.0.1/24", IPv4Interface("10.0.0.1/24")),
+                ("10.0.0.1/0", IPv4Interface("10.0.0.1/0")),
+                ("::", IPv6Address("::")),
+                ("2001:db8::1/128", IPv6Address("2001:db8::1")),
+                ("::ffff:1.2.3.4", IPv6Address("::ffff:1.2.3.4")),
+                ("2001:db8::1/127", IPv6Interface("2001:db8::1/127")),
+                ("2001:db8::1/64", IPv6Interface("2001:db8::1/64")),
+                ("ffff::1/0", IPv6Interface("ffff::1/0")),
+            ):
+                (value,) = getattr(conn, method)(f"SELECT '{text}'::inet")
+                assert value == expected
+                assert type(value) is type(expected)
+            assert getattr(conn, method)("SELECT NULL::inet") == (None,)
+        conn.close()
+
+    def test_cidr_result(self):
+        """Test CIDR is a network for every prefix length."""
+        conn = Conn(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            for text, expected in (
+                ("0.0.0.0/0", IPv4Network("0.0.0.0/0")),
+                ("10.0.0.0/8", IPv4Network("10.0.0.0/8")),
+                ("10.0.0.1/32", IPv4Network("10.0.0.1/32")),
+                ("::/0", IPv6Network("::/0")),
+                ("2001:db8::/32", IPv6Network("2001:db8::/32")),
+                ("2001:db8::1/128", IPv6Network("2001:db8::1/128")),
+            ):
+                (value,) = getattr(conn, method)(f"SELECT '{text}'::cidr")
+                assert value == expected
+                assert type(value) is type(expected)
+            assert getattr(conn, method)("SELECT NULL::cidr") == (None,)
+        conn.close()
+
+    def test_mac_address_result(self):
+        """Test MACADDR and MACADDR8 are lowercase colon-separated str."""
+        conn = Conn(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            for cast, text, expected in (
+                ("macaddr", "08-00-2B-01-02-03", "08:00:2b:01:02:03"),
+                ("macaddr", "00:00:00:00:00:00", "00:00:00:00:00:00"),
+                ("macaddr", "FF:FF:FF:FF:FF:FF", "ff:ff:ff:ff:ff:ff"),
+                ("macaddr8", "08:00:2B:01:02:03:04:05", "08:00:2b:01:02:03:04:05"),
+                ("macaddr8", "08:00:2b:01:02:03", "08:00:2b:ff:fe:01:02:03"),
+            ):
+                result = getattr(conn, method)(f"SELECT '{text}'::{cast}")
+                assert result == (expected,)
+            result = getattr(conn, method)("SELECT NULL::macaddr, NULL::macaddr8")
+            assert result == (None, None)
+        conn.close()
+
+
+class TestSyncArrays:
+    """Test array results."""
+
+    def test_array_shape_result(self):
+        """Test empty, NULL, nested and custom-bound arrays."""
+        conn = Conn(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            for text, expected in (
+                ("{}", []),
+                ("{1}", [1]),
+                ("{1,2,NULL}", [1, 2, None]),
+                ("{NULL}", [None]),
+                ("{{1,2},{3,4},{5,NULL}}", [[1, 2], [3, 4], [5, None]]),
+                ("{{{1,2,3}},{{4,5,6}}}", [[[1, 2, 3]], [[4, 5, 6]]]),
+                ("{{{{{{7}}}}}}", [[[[[[7]]]]]]),
+                ("[0:1]={1,2}", [1, 2]),
+                ("[-1:0][5:6]={{1,2},{3,4}}", [[1, 2], [3, 4]]),
+            ):
+                result = getattr(conn, method)(f"SELECT '{text}'::int4[]")
+                assert result == (expected,)
+            assert getattr(conn, method)("SELECT NULL::int4[]") == (None,)
+        conn.close()
+
+    def test_array_element_type_result(self):
+        """Test elements are decoded like scalars of the same type."""
+        conn = Conn(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            for element, values in (
+                ("bool", ("true", "false")),
+                ("bytea", ("\\x",)),
+                ('"char"', ("a", "z")),
+                ("name", ("a", "b c")),
+                ("int2", ("-32768", "32767")),
+                ("int4", ("-2147483648", "2147483647")),
+                ("int8", ("-9223372036854775808", "9223372036854775807")),
+                ("text", ("", "a,b", "{x}", "NULL", "null", " a ", "\u00e9")),
+                ("varchar", ("a", "")),
+                ("bpchar", ("a",)),
+                ("json", ("[1, 2]", "null")),
+                ("jsonb", ("[1, 2]", "null")),
+                ("jsonpath", ("$",)),
+                ("xml", ("<a/>",)),
+                ("float4", ("1.1", "-0.5")),
+                ("float8", ("1.1", "1e300")),
+                ("numeric", ("1.50", "-100000000000000000000")),
+                ("date", ("2026-01-01", "0001-01-01")),
+                ("time", ("00:00:00", "23:59:59.999999")),
+                ("timestamp", ("2026-01-01 01:02:03",)),
+                ("timestamptz", ("2026-01-01 01:02:03+09",)),
+                ("uuid", ("00000000-0000-0000-0000-000000000001",)),
+                ("inet", ("10.0.0.1", "10.0.0.1/24", "2001:db8::1")),
+                ("cidr", ("10.0.0.0/8",)),
+                ("macaddr", ("08:00:2b:01:02:03",)),
+                ("macaddr8", ("08:00:2b:01:02:03:04:05",)),
+                ("varbit", ("", "101")),
+                ("bit", ("1", "0")),
+                ("int4range", ("[1,5)", "empty")),
+                ("int8range", ("[1,5)", "empty")),
+                ("daterange", ("[2026-01-01,2026-02-01)", "empty")),
+                ("money", ("1", "2")),
+            ):
+                if element == "bytea" and method == "query_first":
+                    continue
+                scalars = ", ".join(f"'{value}'::{element}" for value in values)
+                (array,) = getattr(conn, method)(
+                    f"SELECT ARRAY[{scalars}, NULL]::{element}[]"
+                )
+                expected = getattr(conn, method)(f"SELECT {scalars}, NULL")
+                assert array == list(expected), element
+                assert [type(value) for value in array] == [
+                    type(value) for value in expected
+                ]
+        conn.close()
+
+    def test_array_binary_only_result(self):
+        """Test element types and values covered only by the binary format."""
+        conn = Conn(get_test_db_url())
+        for element, values in (
+            ("interval", ("1 day 02:03:04",)),
+            ("bytea", ("\\x00ff",)),
+            ("text", ('a"b', "a\\b", "a\nb")),
+            ("jsonb", ('{"a": 1}',)),
+            ("tsrange", ("[2026-01-01,2026-02-01)", "empty")),
+            ("tstzrange", ("[2026-01-01,2026-02-01)", "empty")),
+        ):
+            scalars = ", ".join(f"'{value}'::{element}" for value in values)
+            (array,) = conn.exec_first(f"SELECT ARRAY[{scalars}, NULL]")
+            expected = conn.exec_first(f"SELECT {scalars}, NULL")
+            assert array == list(expected), element
+        assert conn.query_first("SELECT 1") == (1,)
+        conn.close()
+
+    def test_array_large_result(self):
+        """Test a large array, and arrays as dict values."""
+        conn = Conn(get_test_db_url())
+        sql = "SELECT array_agg(g ORDER BY g) AS a FROM generate_series(1, 100000) g"
+        for method in ("query", "exec"):
+            rows = getattr(conn, method)(sql, as_dict=True)
+            assert rows == [{"a": list(range(1, 100001))}]
+        conn.close()
+
+    def test_array_element_error_connection_usable(self):
+        """Test an element that cannot be decoded raises and keeps the connection usable."""
+        conn = Conn(get_test_db_url())
+        for method in ("query_first", "exec_first"):
+            with pytest.raises(PostgresError):
+                getattr(conn, method)("SELECT ARRAY['[1,)'::int4range]")
+            assert getattr(conn, method)("SELECT ARRAY[1]") == ([1],)
+        conn.close()
+
+
+class TestSyncObjectIdentifierAliases:
+    """Test REG* results."""
+
+    def test_reg_type_result(self):
+        """Test REG* types are int in binary format and the name in text format."""
+        conn = Conn(get_test_db_url())
+        assert conn.exec_first("SELECT 'pg_class'::regclass") == (1259,)
+        assert conn.query_first("SELECT 'pg_class'::regclass") == ("pg_class",)
+        assert conn.exec_first("SELECT 4294967295::oid::regclass") == (2**32 - 1,)
+        assert conn.query_first("SELECT 4294967295::oid::regclass") == ("4294967295",)
+        for value, cast in (
+            ("'int4pl'", "regproc"),
+            ("'int4pl(int4,int4)'", "regprocedure"),
+            ("'|/'", "regoper"),
+            ("'+(int4,int4)'", "regoperator"),
+            ("'pg_class'", "regclass"),
+            ("'int4'", "regtype"),
+            ("quote_ident(current_user)", "regrole"),
+            ("'pg_catalog'", "regnamespace"),
+            ("'english'", "regconfig"),
+            ("'simple'", "regdictionary"),
+            ("'\"C\"'", "regcollation"),
+        ):
+            sql = f"SELECT {value}::{cast}, NULL::{cast}"
+            oid, name = conn.query_first(
+                f"SELECT {value}::{cast}::oid, {value}::{cast}::text"
+            )
+            result = conn.exec_first(sql)
+            assert result == (oid, None)
+            assert type(result[0]) is int
+            assert conn.query_first(sql) == (name, None)
+        conn.close()
+
+    def test_regdatabase_result(self):
+        """Test REGDATABASE on servers that have it."""
+        conn = Conn(get_test_db_url())
+        (exists,) = conn.query_first("SELECT to_regtype('regdatabase') IS NOT NULL")
+        if not exists:
+            conn.close()
+            pytest.skip("the server has no regdatabase type")
+        sql = "SELECT quote_ident(current_database())::regdatabase, NULL::regdatabase"
+        oid, name = conn.query_first(
+            "SELECT oid, quote_ident(datname) FROM pg_database"
+            " WHERE datname = current_database()"
+        )
+        assert conn.exec_first(sql) == (oid, None)
+        assert conn.query_first(sql) == (name, None)
         conn.close()

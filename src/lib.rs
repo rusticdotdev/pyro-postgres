@@ -7,6 +7,7 @@
 )]
 
 pub mod r#async;
+pub mod bitstring;
 pub mod error;
 pub mod from_wire_value;
 pub mod isolation_level;
@@ -23,6 +24,7 @@ pub mod zero_params_adapter;
 use pyo3::prelude::*;
 
 use crate::{
+    bitstring::BitString,
     isolation_level::IsolationLevel,
     opts::Opts,
     statement::PreparedStatement,
@@ -45,6 +47,9 @@ mod pyro_postgres {
 
     #[pymodule_export]
     use super::init;
+
+    #[pymodule_export]
+    use super::BitString;
 
     #[pymodule_export]
     use super::IsolationLevel;
