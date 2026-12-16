@@ -485,10 +485,12 @@ class TestAsyncRangeTypes:
     async def test_int4range_param(self):
         """Test range as int4range parameter."""
         conn = await Conn.new(get_test_db_url())
-        result = await conn.exec_first("SELECT $1::int4range", (range(1, 10),))
+        result = await conn.exec_first(
+            await conn.prepare("SELECT $1::int4range"), (range(1, 10),)
+        )
         assert result[0] == range(1, 10)
         result = await conn.exec_first(
-            "SELECT $1::int4range", (range(-(2**31), 2**31 - 1),)
+            await conn.prepare("SELECT $1::int4range"), (range(-(2**31), 2**31 - 1),)
         )
         assert result[0] == range(-(2**31), 2**31 - 1)
         await conn.close()
@@ -500,7 +502,8 @@ class TestAsyncRangeTypes:
         for cast in ("int4range", "int8range"):
             for value in (range(5, 1), range(3, 3)):
                 result = await conn.exec_first(
-                    f"SELECT isempty($1::{cast}), $1::{cast}", (value,)
+                    await conn.prepare(f"SELECT isempty($1::{cast}), $1::{cast}"),
+                    (value,),
                 )
                 assert result[0] is True
                 assert result[1] == range(0)
@@ -523,16 +526,22 @@ class TestAsyncRangeTypes:
         conn = await Conn.new(get_test_db_url())
         for value in (range(2**31), range(-(2**31) - 1, 0)):
             with pytest.raises(PostgresError, match="value overflow"):
-                await conn.exec_first("SELECT $1::int4range", (value,))
+                await conn.exec_first(
+                    await conn.prepare("SELECT $1::int4range"), (value,)
+                )
             result = await conn.query_first("SELECT 1")
             assert result[0] == 1
         for cast in ("int4range", "int8range"):
             for value in (range(2**63), range(-(2**63) - 1, 0), range(2**70)):
                 with pytest.raises(OverflowError):
-                    await conn.exec_first(f"SELECT $1::{cast}", (value,))
+                    await conn.exec_first(
+                        await conn.prepare(f"SELECT $1::{cast}"), (value,)
+                    )
                 result = await conn.query_first("SELECT 1")
                 assert result[0] == 1
-        result = await conn.exec_first("SELECT $1::int4range", (range(1, 3),))
+        result = await conn.exec_first(
+            await conn.prepare("SELECT $1::int4range"), (range(1, 3),)
+        )
         assert result[0] == range(1, 3)
         await conn.close()
 
@@ -586,7 +595,9 @@ class TestAsyncRangeTypes:
                     await getattr(conn, method)(sql)
                 result = await conn.query_first("SELECT 1")
                 assert result == (1,)
-        result = await conn.exec_first("SELECT $1::int4range", (range(1, 2),))
+        result = await conn.exec_first(
+            await conn.prepare("SELECT $1::int4range"), (range(1, 2),)
+        )
         assert result[0] == range(1, 2)
         await conn.close()
 
@@ -615,9 +626,13 @@ class TestAsyncRangeTypes:
     async def test_range_contains(self):
         """Test range containment operator with range parameter."""
         conn = await Conn.new(get_test_db_url())
-        result = await conn.exec_first("SELECT 3 <@ $1::int4range", (range(10),))
+        result = await conn.exec_first(
+            await conn.prepare("SELECT 3 <@ $1::int4range"), (range(10),)
+        )
         assert result[0] is True
-        result = await conn.exec_first("SELECT 10 <@ $1::int4range", (range(10),))
+        result = await conn.exec_first(
+            await conn.prepare("SELECT 10 <@ $1::int4range"), (range(10),)
+        )
         assert result[0] is False
         await conn.close()
 
@@ -676,9 +691,11 @@ class TestAsyncTypeConversions:
     async def test_int_param_to_float(self):
         """Test int parameter for DOUBLE PRECISION."""
         conn = await Conn.new(get_test_db_url())
-        assert await conn.exec_first("SELECT $1::float8", (5,)) == (5.0,)
+        assert await conn.exec_first(await conn.prepare("SELECT $1::float8"), (5,)) == (
+            5.0,
+        )
         with pytest.raises(PostgresError, match="not exactly representable"):
-            await conn.exec_first("SELECT $1::float8", (2**53 + 1,))
+            await conn.exec_first(await conn.prepare("SELECT $1::float8"), (2**53 + 1,))
         await conn.close()
 
     @pytest.mark.asyncio
@@ -696,7 +713,9 @@ class TestAsyncTypeConversions:
         ):
             for cast in casts:
                 with pytest.raises(PostgresError, match="type mismatch"):
-                    await conn.exec_first(f"SELECT $1::{cast}", (value,))
+                    await conn.exec_first(
+                        await conn.prepare(f"SELECT $1::{cast}"), (value,)
+                    )
         assert await conn.query_first("SELECT 1") == (1,)
         await conn.close()
 
@@ -745,7 +764,9 @@ class TestAsyncTypeConversions:
             with pytest.raises(PythonObjectCreationError, match="cast it to text"):
                 await getattr(conn, method)("SELECT '01:02:03.5+09'::timetz")
         with pytest.raises(PostgresError, match="type mismatch"):
-            await conn.exec_first("SELECT $1::timetz", (datetime.time(1, 2, 3),))
+            await conn.exec_first(
+                await conn.prepare("SELECT $1::timetz"), (datetime.time(1, 2, 3),)
+            )
         result = await conn.exec_first("SELECT '01:02:03.5+09'::timetz::text")
         assert result == ("01:02:03.5+09",)
         await conn.close()
@@ -840,9 +861,11 @@ class TestAsyncTimestamps:
         naive = datetime.datetime(2020, 1, 1)
         aware = naive.replace(tzinfo=datetime.UTC)
         with pytest.raises(PostgresError, match="naive datetime cannot be sent"):
-            await conn.exec_first("SELECT $1::timestamptz", (naive,))
+            await conn.exec_first(
+                await conn.prepare("SELECT $1::timestamptz"), (naive,)
+            )
         with pytest.raises(PostgresError, match="timezone-aware datetime cannot"):
-            await conn.exec_first("SELECT $1::timestamp", (aware,))
+            await conn.exec_first(await conn.prepare("SELECT $1::timestamp"), (aware,))
         assert await conn.query_first("SELECT 1") == (1,)
         await conn.close()
 
@@ -876,7 +899,10 @@ class TestAsyncTimestamps:
         ):
             with pytest.raises(PostgresError, match="type mismatch"):
                 await conn.exec_drop(
-                    f"INSERT INTO domain_test ({column}) VALUES ($1)", (value,)
+                    await conn.prepare(
+                        f"INSERT INTO domain_test ({column}) VALUES ($1)"
+                    ),
+                    (value,),
                 )
         await conn.exec_drop(
             "INSERT INTO domain_test VALUES ($1::date, $2::timestamptz)", (day, moment)

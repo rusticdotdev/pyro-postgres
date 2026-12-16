@@ -4,9 +4,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyList;
 use zero_postgres::Statement;
 use zero_postgres::handler::ExtendedHandler;
-use zero_postgres::state::extended::{
-    BindStateMachine, ExecutePortalStateMachine, PreparedStatement,
-};
+use zero_postgres::state::extended::{BindStateMachine, ExecutePortalStateMachine};
 use zero_postgres::sync::Conn;
 
 use crate::error::{Error, PyroResult};
@@ -17,12 +15,17 @@ use crate::zero_params_adapter::ParamsAdapter;
 pub(crate) fn bind_portal(
     conn: &mut Conn,
     name: &str,
-    stmt: &PreparedStatement,
+    query: &str,
     params: &ParamsAdapter<'_>,
 ) -> PyroResult<()> {
     let (buffer_set, context) = conn.buffer_set_and_context();
-    let mut state_machine =
-        BindStateMachine::bind(buffer_set, name, Statement::Prepared(stmt), params, context)?;
+    let mut state_machine = BindStateMachine::bind(
+        buffer_set,
+        name,
+        Statement::Sql(query.into()),
+        params,
+        context,
+    )?;
     conn.drive(&mut state_machine)?;
     Ok(())
 }

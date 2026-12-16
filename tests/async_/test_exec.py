@@ -2,7 +2,9 @@
 
 import pytest
 
+from pyro_postgres import Jsonb
 from pyro_postgres.async_ import Conn
+from pyro_postgres.error import PostgresError
 
 from ..conftest import (
     get_test_db_url,
@@ -228,4 +230,87 @@ class TestAsyncExecConnectionState:
         assert r1[0][0] == "Alice"
         assert r2[0][0] == 30
         assert r3[0][0] == 1
+        await conn.close()
+
+
+class TestAsyncExecSqlString:
+    """Test SQL strings, which run without a named prepared statement."""
+
+    @pytest.mark.asyncio
+    async def test_exec_sql_leaves_no_named_statement(self):
+        """Test no method keeps a named statement on the server for an SQL string."""
+        conn = await Conn.new(get_test_db_url())
+        await conn.query_drop("CREATE TEMP TABLE no_named (id INT PRIMARY KEY)")
+        count_sql = "SELECT COUNT(*) FROM pg_prepared_statements"
+        for i in range(3):
+            assert await conn.exec("SELECT $1", (i,)) == [(i,)]
+            assert await conn.exec("SELECT $1 AS n", (i,), as_dict=True) == [{"n": i}]
+            assert await conn.exec_first("SELECT $1", (i,)) == (i,)
+            assert await conn.exec_drop("INSERT INTO no_named VALUES ($1)", (i,)) == 1
+            rows, has_more = await conn.exec_iter(
+                "SELECT $1", (i,), lambda portal: portal.fetch(0)
+            )
+            assert (rows, has_more) == ([(i,)], False)
+            await conn.exec_batch(
+                "INSERT INTO no_named VALUES ($1)", [(10 + 2 * i,), (11 + 2 * i,)]
+            )
+            async with conn.tx() as tx:
+                portal = await tx.exec_portal("SELECT $1", (i,))
+                assert (await portal.exec_collect(0))[0] == [(i,)]
+                await portal.close()
+            with pytest.raises(PostgresError, match="duplicate key"):
+                await conn.exec_drop("INSERT INTO no_named VALUES ($1)", (i,))
+            assert await conn.query_first(count_sql) == (0,)
+        stmt = await conn.prepare("SELECT $1::int")
+        assert await conn.exec_first(stmt, (1,)) == (1,)
+        assert await conn.query_first(count_sql) == (1,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_exec_sql_param_type(self):
+        """Test the declared parameter type follows the Python value."""
+        conn = await Conn.new(get_test_db_url())
+        for value, expected in (
+            (0, "integer"),
+            (2**31 - 1, "integer"),
+            (-(2**31), "integer"),
+            (2**31, "bigint"),
+            (-(2**31) - 1, "bigint"),
+            (2**63 - 1, "bigint"),
+            (True, "boolean"),
+            (1.5, "double precision"),
+            ("a", "text"),
+            (b"a", "bytea"),
+            ({"a": 1}, "text"),
+            (Jsonb({"a": 1}), "jsonb"),
+            (range(1, 5), "int8range"),
+        ):
+            result = await conn.exec_first("SELECT pg_typeof($1)::text", (value,))
+            assert result == (expected,)
+        await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_exec_sql_param_type_mismatch(self):
+        """Test a value of another type needs an explicit type in the query."""
+        conn = await Conn.new(get_test_db_url())
+        await conn.query_drop(
+            "CREATE TEMP TABLE typed (j JSONB, r INT4RANGE, s SMALLINT)"
+        )
+        for column, value in (("j", {"a": 1}), ("j", "{}"), ("r", range(1, 5))):
+            sql = f"INSERT INTO typed ({column}) VALUES ($1)"
+            with pytest.raises(PostgresError, match="SQLSTATE 42804"):
+                await conn.exec_drop(sql, (value,))
+            assert await conn.exec_drop(await conn.prepare(sql), (value,)) == 1
+        with pytest.raises(PostgresError, match="SQLSTATE 22003"):
+            await conn.exec_drop("INSERT INTO typed (s) VALUES ($1)", (2**15,))
+        await conn.query_drop("TRUNCATE typed")
+        await conn.exec_drop(
+            "INSERT INTO typed VALUES ($1::jsonb, int4range($2, $3), $4)",
+            ({"a": 1}, 1, 5, 2**15 - 1),
+        )
+        await conn.exec_drop("INSERT INTO typed (j) VALUES ($1)", (Jsonb({"a": 1}),))
+        assert await conn.query("SELECT j, r, s FROM typed") == [
+            ('{"a": 1}', range(1, 5), 2**15 - 1),
+            ('{"a": 1}', None, None),
+        ]
         await conn.close()

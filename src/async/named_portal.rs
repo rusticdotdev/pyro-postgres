@@ -8,9 +8,7 @@ use pyo3::types::{PyDict, PyList};
 use zero_postgres::Statement;
 use zero_postgres::handler::ExtendedHandler;
 use zero_postgres::state::StateMachine;
-use zero_postgres::state::extended::{
-    BindStateMachine, ExecutePortalStateMachine, PreparedStatement,
-};
+use zero_postgres::state::extended::{BindStateMachine, ExecutePortalStateMachine};
 use zero_postgres::tokio::Conn;
 
 use crate::r#async::conn::AsyncConn;
@@ -19,7 +17,7 @@ use crate::error::Error;
 use crate::util::{PyroFuture, rust_future_into_py};
 use crate::zero_params_adapter::ParamsAdapter;
 
-async fn drive<S: StateMachine>(
+pub(crate) async fn drive<S: StateMachine>(
     conn: &mut Conn,
     query_timeout: Option<Duration>,
     state_machine: &mut S,
@@ -36,12 +34,17 @@ pub(crate) async fn bind_portal(
     conn: &mut Conn,
     query_timeout: Option<Duration>,
     name: &str,
-    stmt: &PreparedStatement,
+    query: &str,
     params: &ParamsAdapter<'_>,
 ) -> zero_postgres::Result<()> {
     let (buffer_set, context) = conn.buffer_set_and_context();
-    let mut state_machine =
-        BindStateMachine::bind(buffer_set, name, Statement::Prepared(stmt), params, context)?;
+    let mut state_machine = BindStateMachine::bind(
+        buffer_set,
+        name,
+        Statement::Sql(query.into()),
+        params,
+        context,
+    )?;
     drive(conn, query_timeout, &mut state_machine).await
 }
 

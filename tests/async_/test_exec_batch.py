@@ -257,3 +257,23 @@ class TestAsyncExecBatchVeryLargeBatch:
         )
         assert await conn.query("SELECT i FROM null_first") == [(None,), (None,)]
         await conn.close()
+
+    @pytest.mark.asyncio
+    async def test_exec_batch_sql_server_param_types(self):
+        """Test an SQL string uses the server's parameter types for every row."""
+        conn = await Conn.new(get_test_db_url())
+        await conn.query_drop(
+            "CREATE TEMP TABLE batch_types (i BIGINT, f FLOAT8, j JSONB, r INT4RANGE)"
+        )
+        await conn.exec_batch(
+            "INSERT INTO batch_types VALUES ($1, $2, $3, $4)",
+            [(1, 1, {"a": 1}, range(1, 5)), (2**40, 2.5, "[]", range(0))],
+        )
+        assert await conn.query("SELECT i, f, j, r FROM batch_types") == [
+            (1, 1.0, '{"a": 1}', range(1, 5)),
+            (2**40, 2.5, "[]", range(0)),
+        ]
+        with pytest.raises(PostgresError, match="SQLSTATE 42P01"):
+            await conn.exec_batch("INSERT INTO batch_missing VALUES ($1)", [(1,)])
+        assert await conn.query_first("SELECT 1") == (1,)
+        await conn.close()

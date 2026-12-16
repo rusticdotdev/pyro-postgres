@@ -242,15 +242,19 @@ impl AsyncTransaction {
             let mut guard = conn_inner.lock().await;
             let inner = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
 
-            // Prepare the statement
-            let stmt = inner.prepare(&query_string).await?;
-
             // Generate unique portal name
             let portal_name = format!("pyro_p_{portal_id}");
 
-            // Bind the statement to the named portal
+            // Bind the query to the named portal
             let params_adapter = ParamsAdapter::new(&params);
-            bind_portal(inner, query_timeout, &portal_name, &stmt, &params_adapter).await?;
+            bind_portal(
+                inner,
+                query_timeout,
+                &portal_name,
+                &query_string,
+                &params_adapter,
+            )
+            .await?;
 
             Ok(AsyncNamedPortal {
                 name: portal_name,

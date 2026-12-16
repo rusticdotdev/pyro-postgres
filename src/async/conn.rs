@@ -6,16 +6,19 @@ use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyAny, PyDict, PyList, PyTuple};
 use tokio::sync::Mutex;
+use zero_postgres::handler::ExtendedHandler;
 use zero_postgres::state::extended::PreparedStatement as ZeroPreparedStatement;
-use zero_postgres::tokio::Conn;
+use zero_postgres::tokio::{Conn, UnnamedPortal};
 
 use crate::r#async::handler::{DictHandler, DropHandler, TupleHandler};
+use crate::r#async::named_portal::drive;
 use crate::r#async::pipeline::AsyncPipeline;
 use crate::r#async::transaction::AsyncTransaction;
 use crate::r#async::unnamed_portal::AsyncUnnamedPortal;
 use crate::error::{Error, PyroResult};
 use crate::isolation_level::IsolationLevel;
 use crate::opts::resolve_opts;
+use crate::param_oids_state_machine::ParamOidsStateMachine;
 use crate::params::Params;
 use crate::statement::PreparedStatement;
 use crate::util::{PyroFuture, rust_future_into_py};
@@ -25,6 +28,20 @@ use crate::zero_params_adapter::ParamsAdapter;
 enum StatementInput {
     Query(String),
     Prepared(ZeroPreparedStatement),
+}
+
+impl StatementInput {
+    async fn exec<H: ExtendedHandler<Error = zero_postgres::Error>>(
+        &self,
+        conn: &mut Conn,
+        params: ParamsAdapter<'_>,
+        handler: &mut H,
+    ) -> zero_postgres::Result<()> {
+        match self {
+            StatementInput::Query(query) => conn.exec(query, params, handler).await,
+            StatementInput::Prepared(prepared) => conn.exec(prepared, params, handler).await,
+        }
+    }
 }
 
 #[pyclass(module = "pyro_postgres.async_", name = "Conn")]
@@ -245,16 +262,11 @@ impl AsyncConn {
             let mut guard = inner.lock().await;
             let conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
 
-            let stmt_ref: ZeroPreparedStatement = match stmt_input {
-                StatementInput::Query(query) => conn.prepare(&query).await?,
-                StatementInput::Prepared(prepared) => prepared,
-            };
-
             let params_adapter = ParamsAdapter::new(&params);
             if as_dict {
                 let mut handler = dict_handler.lock().await;
                 handler.clear();
-                conn.exec(&stmt_ref, params_adapter, &mut *handler).await?;
+                stmt_input.exec(conn, params_adapter, &mut *handler).await?;
                 Python::attach(|py1| {
                     let rows: Vec<Py<PyDict>> = handler.rows_to_python(py1)?;
                     Ok(rows.into_iter().map(pyo3::Py::into_any).collect())
@@ -262,7 +274,7 @@ impl AsyncConn {
             } else {
                 let mut handler = tuple_handler.lock().await;
                 handler.clear();
-                conn.exec(&stmt_ref, params_adapter, &mut *handler).await?;
+                stmt_input.exec(conn, params_adapter, &mut *handler).await?;
                 Python::attach(|py2| {
                     let rows: Vec<Py<PyTuple>> = handler.rows_to_python(py2)?;
                     Ok(rows.into_iter().map(pyo3::Py::into_any).collect())
@@ -294,16 +306,11 @@ impl AsyncConn {
             let mut guard = inner.lock().await;
             let conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
 
-            let stmt_ref: ZeroPreparedStatement = match stmt_input {
-                StatementInput::Query(query) => conn.prepare(&query).await?,
-                StatementInput::Prepared(prepared) => prepared,
-            };
-
             let params_adapter = ParamsAdapter::new(&params);
             if as_dict {
                 let mut handler = dict_handler.lock().await;
                 handler.clear();
-                conn.exec(&stmt_ref, params_adapter, &mut *handler).await?;
+                stmt_input.exec(conn, params_adapter, &mut *handler).await?;
                 Python::attach(|py1| {
                     let rows = handler.rows_to_python(py1)?;
                     Ok(rows.into_iter().next().map(pyo3::Py::into_any))
@@ -311,7 +318,7 @@ impl AsyncConn {
             } else {
                 let mut handler = tuple_handler.lock().await;
                 handler.clear();
-                conn.exec(&stmt_ref, params_adapter, &mut *handler).await?;
+                stmt_input.exec(conn, params_adapter, &mut *handler).await?;
                 Python::attach(|py2| {
                     let rows = handler.rows_to_python(py2)?;
                     Ok(rows.into_iter().next().map(pyo3::Py::into_any))
@@ -340,14 +347,9 @@ impl AsyncConn {
             let mut guard = inner.lock().await;
             let conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
 
-            let stmt_ref: ZeroPreparedStatement = match stmt_input {
-                StatementInput::Query(query) => conn.prepare(&query).await?,
-                StatementInput::Prepared(prepared) => prepared,
-            };
-
             let mut handler = DropHandler::default();
             let params_adapter = ParamsAdapter::new(&params);
-            conn.exec(&stmt_ref, params_adapter, &mut handler).await?;
+            stmt_input.exec(conn, params_adapter, &mut handler).await?;
 
             Ok(handler.rows_affected.unwrap_or(0))
         })
@@ -376,17 +378,31 @@ impl AsyncConn {
         };
 
         let inner = Arc::clone(&self.inner);
+        let query_timeout = self.query_timeout;
 
         rust_future_into_py::<_, Option<Py<PyAny>>>(py, async move {
             let mut guard = inner.lock().await;
             let conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
 
-            let adapters = ParamsAdapter::for_batch(&params_vec);
+            if params_vec.is_empty() {
+                return Ok(None);
+            }
+
             match stmt_input {
                 StatementInput::Query(query) => {
+                    let (buffer_set, _context) = conn.buffer_set_and_context();
+                    let mut state_machine = ParamOidsStateMachine::new(buffer_set, &query)?;
+                    drive(conn, query_timeout, &mut state_machine).await?;
+                    let adapters: Vec<_> = params_vec
+                        .iter()
+                        .map(|params| {
+                            ParamsAdapter::with_param_oids(params, &state_machine.param_oids)
+                        })
+                        .collect();
                     conn.exec_batch(query.as_str(), &adapters).await?;
                 }
                 StatementInput::Prepared(prepared) => {
+                    let adapters: Vec<_> = params_vec.iter().map(ParamsAdapter::new).collect();
                     conn.exec_batch(&prepared, &adapters).await?;
                 }
             }
@@ -433,90 +449,90 @@ impl AsyncConn {
             let mut guard = inner.lock().await;
             let conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
 
-            let stmt_ref: ZeroPreparedStatement = match stmt_input {
-                StatementInput::Query(query) => conn.prepare(&query).await?,
-                StatementInput::Prepared(prepared) => prepared,
-            };
-
             let params_adapter = ParamsAdapter::new(&params);
 
-            let result = conn
-                .exec_portal(&stmt_ref, params_adapter, async |portal| {
-                    // Create a channel for fetch requests from the Python callback
-                    let (request_tx, request_rx) =
-                        std::sync::mpsc::channel::<crate::r#async::unnamed_portal::FetchRequest>();
+            let serve_portal = async |portal: &mut UnnamedPortal<'_>| {
+                // Create a channel for fetch requests from the Python callback
+                let (request_tx, request_rx) =
+                    std::sync::mpsc::channel::<crate::r#async::unnamed_portal::FetchRequest>();
 
-                    // Create the Python portal wrapper with the request channel
-                    let py_portal = AsyncUnnamedPortal { request_tx };
+                // Create the Python portal wrapper with the request channel
+                let py_portal = AsyncUnnamedPortal { request_tx };
 
-                    // Spawn the Python callback on a blocking thread.
-                    // This frees the tokio runtime to handle async fetch operations.
-                    let callback_handle = std::thread::spawn(move || {
-                        Python::attach(|py1| {
-                            let py_portal_obj = Py::new(py1, py_portal)?;
-                            callback.call1(py1, (py_portal_obj,))
-                        })
-                    });
+                // Spawn the Python callback on a blocking thread.
+                // This frees the tokio runtime to handle async fetch operations.
+                let callback_handle = std::thread::spawn(move || {
+                    Python::attach(|py1| {
+                        let py_portal_obj = Py::new(py1, py_portal)?;
+                        callback.call1(py1, (py_portal_obj,))
+                    })
+                });
 
-                    // Process fetch requests until the callback finishes
-                    loop {
-                        // Check if there's a fetch request
-                        match request_rx.try_recv() {
-                            Ok(request) => {
-                                // Perform the async fetch
-                                let result = if request.as_dict {
-                                    let mut handler = DictHandler::new();
-                                    match portal.exec(request.max_rows, &mut handler).await {
-                                        Ok(has_more) => Python::attach(|py2| -> PyResult<_> {
-                                            let rows: Vec<Py<PyDict>> =
-                                                handler.rows_to_python(py2)?;
-                                            let list = PyList::new(py2, rows)?;
-                                            Ok((list.unbind(), has_more))
-                                        })
-                                        .map_err(|e: PyErr| Error::from(e)),
-                                        Err(e) => Err(Error::from(e)),
-                                    }
-                                } else {
-                                    let mut handler = TupleHandler::new();
-                                    match portal.exec(request.max_rows, &mut handler).await {
-                                        Ok(has_more) => Python::attach(|py3| -> PyResult<_> {
-                                            let rows: Vec<Py<PyTuple>> =
-                                                handler.rows_to_python(py3)?;
-                                            let list = PyList::new(py3, rows)?;
-                                            Ok((list.unbind(), has_more))
-                                        })
-                                        .map_err(|e: PyErr| Error::from(e)),
-                                        Err(e) => Err(Error::from(e)),
-                                    }
-                                };
-
-                                // Send the result back to the Python callback
-                                let _ = request.response_tx.send(result);
-                            }
-                            Err(std::sync::mpsc::TryRecvError::Empty) => {
-                                // Check if callback thread is done
-                                if callback_handle.is_finished() {
-                                    break;
+                // Process fetch requests until the callback finishes
+                loop {
+                    // Check if there's a fetch request
+                    match request_rx.try_recv() {
+                        Ok(request) => {
+                            // Perform the async fetch
+                            let result = if request.as_dict {
+                                let mut handler = DictHandler::new();
+                                match portal.exec(request.max_rows, &mut handler).await {
+                                    Ok(has_more) => Python::attach(|py2| -> PyResult<_> {
+                                        let rows: Vec<Py<PyDict>> = handler.rows_to_python(py2)?;
+                                        let list = PyList::new(py2, rows)?;
+                                        Ok((list.unbind(), has_more))
+                                    })
+                                    .map_err(|e: PyErr| Error::from(e)),
+                                    Err(e) => Err(Error::from(e)),
                                 }
-                                // Yield to allow other async work
-                                tokio::task::yield_now().await;
-                            }
-                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                                // Channel closed, callback must be done
+                            } else {
+                                let mut handler = TupleHandler::new();
+                                match portal.exec(request.max_rows, &mut handler).await {
+                                    Ok(has_more) => Python::attach(|py3| -> PyResult<_> {
+                                        let rows: Vec<Py<PyTuple>> = handler.rows_to_python(py3)?;
+                                        let list = PyList::new(py3, rows)?;
+                                        Ok((list.unbind(), has_more))
+                                    })
+                                    .map_err(|e: PyErr| Error::from(e)),
+                                    Err(e) => Err(Error::from(e)),
+                                }
+                            };
+
+                            // Send the result back to the Python callback
+                            let _ = request.response_tx.send(result);
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => {
+                            // Check if callback thread is done
+                            if callback_handle.is_finished() {
                                 break;
                             }
+                            // Yield to allow other async work
+                            tokio::task::yield_now().await;
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            // Channel closed, callback must be done
+                            break;
                         }
                     }
+                }
 
-                    // Get the callback result
-                    callback_handle
-                        .join()
-                        .map_err(|_unhelpful_err| {
-                            Error::from_decode_error("callback thread panicked")
-                        })?
-                        .map_err(Error::CallbackError)
-                })
-                .await?;
+                // Get the callback result
+                callback_handle
+                    .join()
+                    .map_err(|_unhelpful_err| Error::from_decode_error("callback thread panicked"))?
+                    .map_err(Error::CallbackError)
+            };
+
+            let result = match &stmt_input {
+                StatementInput::Query(query) => {
+                    conn.exec_portal(query, params_adapter, serve_portal)
+                        .await?
+                }
+                StatementInput::Prepared(prepared) => {
+                    conn.exec_portal(prepared, params_adapter, serve_portal)
+                        .await?
+                }
+            };
             Ok(result)
         })
     }

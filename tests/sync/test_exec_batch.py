@@ -218,3 +218,22 @@ class TestSyncExecBatchVeryLargeBatch:
         conn.exec_batch("INSERT INTO null_first (i) VALUES ($1)", [(None,), (None,)])
         assert conn.query("SELECT i FROM null_first") == [(None,), (None,)]
         conn.close()
+
+    def test_exec_batch_sql_server_param_types(self):
+        """Test an SQL string uses the server's parameter types for every row."""
+        conn = Conn(get_test_db_url())
+        conn.query_drop(
+            "CREATE TEMP TABLE batch_types (i BIGINT, f FLOAT8, j JSONB, r INT4RANGE)"
+        )
+        conn.exec_batch(
+            "INSERT INTO batch_types VALUES ($1, $2, $3, $4)",
+            [(1, 1, {"a": 1}, range(1, 5)), (2**40, 2.5, "[]", range(0))],
+        )
+        assert conn.query("SELECT i, f, j, r FROM batch_types") == [
+            (1, 1.0, '{"a": 1}', range(1, 5)),
+            (2**40, 2.5, "[]", range(0)),
+        ]
+        with pytest.raises(PostgresError, match="SQLSTATE 42P01"):
+            conn.exec_batch("INSERT INTO batch_missing VALUES ($1)", [(1,)])
+        assert conn.query_first("SELECT 1") == (1,)
+        conn.close()

@@ -10,6 +10,7 @@ use zero_postgres::sync::Conn;
 use crate::error::{Error, PyroResult};
 use crate::isolation_level::IsolationLevel;
 use crate::opts::resolve_opts;
+use crate::param_oids_state_machine::ParamOidsStateMachine;
 use crate::params::Params;
 use crate::statement::PreparedStatement;
 use crate::sync::handler::{DictHandler, DropHandler, TupleHandler};
@@ -166,14 +167,13 @@ impl SyncConn {
 
         match stmt {
             Either::Left(query) => {
-                let prepared = conn.prepare(&query)?;
                 if as_dict {
                     let mut handler = DictHandler::new(py);
-                    conn.exec(&prepared, params_adapter, &mut handler)?;
+                    conn.exec(&*query, params_adapter, &mut handler)?;
                     Ok(handler.into_rows())
                 } else {
                     let mut handler = TupleHandler::new(py);
-                    conn.exec(&prepared, params_adapter, &mut handler)?;
+                    conn.exec(&*query, params_adapter, &mut handler)?;
                     Ok(handler.into_rows())
                 }
             }
@@ -206,10 +206,9 @@ impl SyncConn {
 
         match stmt {
             Either::Left(query) => {
-                let prepared = conn.prepare(&query)?;
                 if as_dict {
                     let mut handler = DictHandler::new(py);
-                    conn.exec(&prepared, params_adapter, &mut handler)?;
+                    conn.exec(&*query, params_adapter, &mut handler)?;
                     let rows = handler.into_rows();
                     Ok(if rows.bind(py).len() > 0 {
                         Some(rows.bind(py).get_item(0)?.unbind())
@@ -218,7 +217,7 @@ impl SyncConn {
                     })
                 } else {
                     let mut handler = TupleHandler::new(py);
-                    conn.exec(&prepared, params_adapter, &mut handler)?;
+                    conn.exec(&*query, params_adapter, &mut handler)?;
                     let rows = handler.into_rows();
                     Ok(if rows.bind(py).len() > 0 {
                         Some(rows.bind(py).get_item(0)?.unbind())
@@ -265,9 +264,8 @@ impl SyncConn {
 
         match stmt {
             Either::Left(query) => {
-                let prepared = conn.prepare(&query)?;
                 let mut handler = DropHandler::default();
-                conn.exec(&prepared, params_adapter, &mut handler)?;
+                conn.exec(&*query, params_adapter, &mut handler)?;
                 Ok(handler.rows_affected.unwrap_or(0))
             }
             Either::Right(prepared) => {
@@ -285,21 +283,29 @@ impl SyncConn {
     #[pyo3(signature = (stmt, params_list))]
     fn exec_batch(
         &self,
-        py: Python<'_>,
         stmt: Either<PyBackedStr, Py<PreparedStatement>>,
         params_list: Vec<Params>,
     ) -> PyroResult<()> {
         let mut guard = self.inner.lock();
         let conn = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
-        let adapters = ParamsAdapter::for_batch(&params_list);
+        if params_list.is_empty() {
+            return Ok(());
+        }
 
         match stmt {
             Either::Left(query) => {
+                let (buffer_set, _context) = conn.buffer_set_and_context();
+                let mut state_machine = ParamOidsStateMachine::new(buffer_set, &query)?;
+                conn.drive(&mut state_machine)?;
+                let adapters: Vec<_> = params_list
+                    .iter()
+                    .map(|params| ParamsAdapter::with_param_oids(params, &state_machine.param_oids))
+                    .collect();
                 conn.exec_batch(&*query, &adapters)?;
             }
             Either::Right(prepared) => {
-                let stmt_ref = &prepared.borrow(py).inner;
-                conn.exec_batch(stmt_ref, &adapters)?;
+                let adapters: Vec<_> = params_list.iter().map(ParamsAdapter::new).collect();
+                conn.exec_batch(&prepared.get().inner, &adapters)?;
             }
         }
         Ok(())
@@ -336,8 +342,7 @@ impl SyncConn {
 
         match stmt {
             Either::Left(query) => {
-                let prepared = conn.prepare(&query)?;
-                Ok(conn.exec_portal(&prepared, params_adapter, |portal| {
+                Ok(conn.exec_portal(&*query, params_adapter, |portal| {
                     // The portal is a valid mutable reference within this callback.
                     // The SyncUnnamedPortal must not outlive this closure.
                     #[expect(clippy::unnecessary_cast)]

@@ -170,16 +170,13 @@ impl SyncTransaction {
         let mut guard = conn.inner.lock();
         let inner = guard.as_mut().ok_or(Error::ConnectionClosedError)?;
 
-        // Prepare the statement
-        let stmt = inner.prepare(&query)?;
-
         // Generate unique portal name
         let portal_id = NAME_COUNTER.fetch_add(1, Ordering::Relaxed);
         let portal_name = format!("pyro_p_{portal_id}");
 
-        // Bind the statement to the named portal
+        // Bind the query to the named portal
         let params_adapter = ParamsAdapter::new(&params);
-        bind_portal(inner, &portal_name, &stmt, &params_adapter)?;
+        bind_portal(inner, &portal_name, &query, &params_adapter)?;
 
         Ok(SyncNamedPortal {
             name: portal_name,
