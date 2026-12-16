@@ -1,0 +1,18 @@
+table :not(pre) > code.hljs {
+    background: color-mix(in srgb, var(--fg) 10%, transparent);
+}
+
+:root:has(main > h1#conversion-table) {
+    --content-max-width: min(1200px, 100% - 180px);
+}
+
+main:has(> h1#conversion-table) table {
+    width: 100%;
+    table-layout: fixed;
+}
+
+@media only screen and (max-width: 1080px) {
+    :root:has(main > h1#conversion-table) {
+        --content-max-width: 100%;
+    }
+}

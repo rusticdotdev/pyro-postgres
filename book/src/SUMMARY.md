@@ -6,6 +6,8 @@
 
 - [Connection](conn.md)
 - [Query](query.md)
+- [Data Types]()
+  - [Conversion Table](conversion_table.md)
 - [Transaction](tx.md)
 - [Pipelining](pipelining.md)
 - [Logging](log.md)
