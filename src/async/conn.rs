@@ -461,7 +461,7 @@ impl AsyncConn {
 
                 // Spawn the Python callback on a blocking thread.
                 // This frees the tokio runtime to handle async fetch operations.
-                let callback_handle = std::thread::spawn(move || {
+                let callback_handle = tokio::task::spawn_blocking(move || {
                     Python::attach(|py1| {
                         let py_portal_obj = Py::new(py1, py_portal)?;
                         callback.call1(py1, (py_portal_obj,))
@@ -518,7 +518,7 @@ impl AsyncConn {
 
                 // Get the callback result
                 callback_handle
-                    .join()
+                    .await
                     .map_err(|_unhelpful_err| Error::from_decode_error("callback thread panicked"))?
                     .map_err(Error::CallbackError)
             };

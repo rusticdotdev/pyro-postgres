@@ -1,4 +1,7 @@
+use parking_lot::Mutex;
+use pyo3::Python;
 use std::future::Future;
+use std::process;
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use tokio::runtime::Handle;
@@ -20,8 +23,8 @@ pub fn get_tokio_thread() -> &'static TokioThread {
 /// from the main thread using the `spawn()` method.
 pub struct TokioThread {
     handle: Arc<Handle>,
-    shutdown_tx: Option<oneshot::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
+    running: Mutex<Option<(oneshot::Sender<()>, JoinHandle<()>)>>,
+    pid: u32,
 }
 
 impl TokioThread {
@@ -57,32 +60,32 @@ impl TokioThread {
 
         TokioThread {
             handle,
-            shutdown_tx: Some(shutdown_tx),
-            thread: Some(thread),
+            running: Mutex::new(Some((shutdown_tx, thread))),
+            pid: process::id(),
         }
     }
 
     /// Spawns a future onto the Tokio runtime running on the dedicated thread.
-    pub fn spawn<F>(&self, future: F) -> TokioJoinHandle<F::Output>
+    pub fn spawn<F>(&self, future: F) -> Option<TokioJoinHandle<F::Output>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.handle.spawn(future)
+        let running = self.running.lock();
+        running.as_ref().map(|_| self.handle.spawn(future))
     }
-}
 
-impl Drop for TokioThread {
-    fn drop(&mut self) {
-        // Send shutdown signal to the runtime thread
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
+    pub fn shutdown(&self, py: Python<'_>) {
+        if self.pid != process::id() {
+            return;
         }
-
-        // Wait for the thread to finish
-        if let Some(thread) = self.thread.take() {
+        let Some((shutdown_tx, thread)) = self.running.lock().take() else {
+            return;
+        };
+        let _ = shutdown_tx.send(());
+        py.detach(|| {
             let _ = thread.join();
-        }
+        });
     }
 }
 

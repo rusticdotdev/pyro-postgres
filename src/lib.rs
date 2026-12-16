@@ -41,6 +41,11 @@ fn init() {
     let _ = tokio_thread::get_tokio_thread();
 }
 
+#[pyfunction]
+fn shutdown(py: Python<'_>) {
+    tokio_thread::get_tokio_thread().shutdown(py);
+}
+
 /// A Python module implemented in Rust.
 #[pymodule(gil_used = false)]
 mod pyro_postgres {
@@ -152,6 +157,9 @@ mod pyro_postgres {
         }
 
         super::init();
+        m.py()
+            .import("atexit")?
+            .call_method1("register", (wrap_pyfunction!(super::shutdown, m)?,))?;
 
         Python::attach(|py| {
             m.add("Opts", py.get_type::<Opts>())?;

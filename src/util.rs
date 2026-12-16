@@ -1,6 +1,7 @@
 use std::future::Future;
 
 use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::intern;
 use pyo3::prelude::*;
 use pyo3::types::PyTuple;
@@ -65,7 +66,7 @@ where
     let py_future = create_future.call0(py)?;
     {
         let py_future = py_future.clone_ref(py);
-        crate::tokio_thread::get_tokio_thread().spawn(async move {
+        let spawned = crate::tokio_thread::get_tokio_thread().spawn(async move {
             let result = fut.await;
 
             let _ = Python::attach(|py1| -> PyResult<()> {
@@ -93,6 +94,11 @@ where
                 Ok(())
             });
         });
+        if spawned.is_none() {
+            return Err(PyRuntimeError::new_err(
+                "cannot schedule new futures after shutdown",
+            ));
+        }
     }
 
     Ok(py_future)
