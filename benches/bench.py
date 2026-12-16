@@ -180,7 +180,7 @@ async def insert_pyro_async_pipeline(conn, n):
         async with conn.pipeline() as p:
             for i in range(batch_start, batch_end):
                 p.exec(stmt, DATA[i % 10000])
-            await p.sync()
+            p.sync()
             for _ in range(batch_start, batch_end):
                 await p.read_drop()
 
@@ -338,7 +338,7 @@ async def select_pyro_async_pipeline(conn, n):
     async with conn.pipeline() as p:
         for i in range(1, n + 1):
             p.exec(stmt, (i,))
-        await p.sync()
+        p.sync()
         for _ in range(n):
             await p.read_collect()
 

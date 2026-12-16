@@ -21,7 +21,7 @@ class TestAsyncPipelineBasic:
         async with conn.pipeline() as p:
             p.exec("SELECT $1::int", (1,))
             p.exec("SELECT $1::int", (2,))
-            await p.sync()
+            p.sync()
             result1 = await p.read_collect()
             result2 = await p.read_collect()
         assert len(result1) == 1
@@ -36,7 +36,7 @@ class TestAsyncPipelineBasic:
         conn = await Conn.new(get_test_db_url())
         async with conn.pipeline() as p:
             p.exec("SELECT $1::int", (42,))
-            await p.sync()
+            p.sync()
             result = await p.read_first()
         assert result is not None
         assert result[0] == 42
@@ -49,7 +49,7 @@ class TestAsyncPipelineBasic:
         await setup_test_table_async(conn)
         async with conn.pipeline() as p:
             p.exec("SELECT name FROM test_table WHERE age > $1", (1000,))
-            await p.sync()
+            p.sync()
             result = await p.read_first()
         assert result is None
         await cleanup_test_table_async(conn)
@@ -65,7 +65,7 @@ class TestAsyncPipelineBasic:
                 "INSERT INTO test_table (name, age) VALUES ($1, $2)",
                 ("Alice", 30),
             )
-            await p.sync()
+            p.sync()
             await p.read_drop()
         # Verify the insert happened
         result = await conn.query_first(
@@ -89,7 +89,7 @@ class TestAsyncPipelineMultiple:
             p.exec("SELECT 2::int", ())
             p.exec("SELECT 3::int", ())
             p.exec("SELECT 4::int", ())
-            await p.sync()
+            p.sync()
             r1 = await p.read_first()
             r2 = await p.read_first()
             r3 = await p.read_first()
@@ -115,7 +115,7 @@ class TestAsyncPipelineMultiple:
                 ("Bob", 25),
             )
             p.exec("SELECT COUNT(*) FROM test_table", ())
-            await p.sync()
+            p.sync()
             await p.read_drop()
             await p.read_drop()
             count = await p.read_first()
@@ -133,7 +133,7 @@ class TestAsyncPipelineAsDict:
         conn = await Conn.new(get_test_db_url())
         async with conn.pipeline() as p:
             p.exec("SELECT 42 as answer, 'hello' as greeting", ())
-            await p.sync()
+            p.sync()
             result = await p.read_first(as_dict=True)
         assert result is not None
         assert isinstance(result, dict)
@@ -156,7 +156,7 @@ class TestAsyncPipelineAsDict:
         )
         async with conn.pipeline() as p:
             p.exec("SELECT name, age FROM test_table ORDER BY age", ())
-            await p.sync()
+            p.sync()
             results = await p.read_collect(as_dict=True)
         assert len(results) == 2
         assert all(isinstance(r, dict) for r in results)
@@ -178,7 +178,7 @@ class TestAsyncPipelineCleanup:
         async with conn.pipeline() as p:
             p.exec("SELECT 1::int", ())
             p.exec("SELECT 2::int", ())
-            await p.sync()
+            p.sync()
             # Only read the first, leave the second unread
             await p.read_first()
             # __aexit__ should drain the second
@@ -214,7 +214,7 @@ class TestAsyncPipelineState:
             assert p.pending_count() == 1
             p.exec("SELECT 2::int", ())
             assert p.pending_count() == 2
-            await p.sync()
+            p.sync()
             await p.read_first()
             assert p.pending_count() == 1
             await p.read_first()
@@ -228,7 +228,7 @@ class TestAsyncPipelineState:
         async with conn.pipeline() as p:
             assert p.is_aborted() is False
             p.exec("SELECT 1::int", ())
-            await p.sync()
+            p.sync()
             assert p.is_aborted() is False
             await p.read_first()
             assert p.is_aborted() is False
@@ -264,7 +264,7 @@ class TestAsyncPipelineErrors:
             async with conn.pipeline() as p:
                 p.exec("SELECT 1/0")
                 p.exec("SELECT 1")
-                await p.sync()
+                p.sync()
                 with pytest.raises(Exception, match="division by zero"):
                     await getattr(p, method)()
                 assert p.is_aborted() is True
@@ -273,7 +273,7 @@ class TestAsyncPipelineErrors:
                     await p.read_first()
 
                 p.exec("SELECT 2")
-                await p.sync()
+                p.sync()
                 assert await p.read_first() == (2,)
             assert await conn.query("SELECT 3") == [(3,)]
         await conn.close()

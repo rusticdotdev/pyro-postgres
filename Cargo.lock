@@ -1945,7 +1945,7 @@ dependencies = [
 [[package]]
 name = "zero-postgres"
 version = "0.13.0"
-source = "git+https://github.com/rusticdotdev/zero-postgres?tag=v0.13.0#2a5f104eb4c8d3c0f2dd35245bf92e5bfa3c5a50"
+source = "git+https://github.com/rusticdotdev/zero-postgres?rev=ba1889c585e4650959b1733df0f49df4a627f023#ba1889c585e4650959b1733df0f49df4a627f023"
 dependencies = [
  "arrayvec",
  "base64",
@@ -1981,7 +1981,7 @@ dependencies = [
 [[package]]
 name = "zero-postgres-derive"
 version = "0.5.0"
-source = "git+https://github.com/rusticdotdev/zero-postgres?tag=v0.13.0#2a5f104eb4c8d3c0f2dd35245bf92e5bfa3c5a50"
+source = "git+https://github.com/rusticdotdev/zero-postgres?rev=ba1889c585e4650959b1733df0f49df4a627f023#ba1889c585e4650959b1733df0f49df4a627f023"
 dependencies = [
  "proc-macro2",
  "quote",

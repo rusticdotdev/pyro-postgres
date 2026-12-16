@@ -820,7 +820,7 @@ class TestAsyncTimestamps:
             assert result[0] == expected
             async with conn.pipeline() as p:
                 p.exec("SELECT ($1 AT TIME ZONE 'UTC')::text", (value,))
-                await p.sync()
+                p.sync()
                 assert await p.read_first() == (expected,)
         await conn.close()
 

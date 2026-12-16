@@ -26,7 +26,7 @@ use crate::zero_params_adapter::ParamsAdapter;
 /// async with conn.pipeline() as p:
 ///     p.exec("SELECT $1::int", (1,))
 ///     p.exec("SELECT $1::int", (2,))
-///     await p.sync()
+///     p.sync()
 ///     result1 = await p.read_first()
 ///     result2 = await p.read_collect()
 /// ```
@@ -184,16 +184,11 @@ impl AsyncPipeline {
     /// Send SYNC message to establish transaction boundary.
     ///
     /// After calling `sync()`, you must read all queued operations in order.
-    fn sync(&self, py: Python<'_>) -> PyResult<Py<PyroFuture>> {
-        let state_arc = Arc::clone(&self.state);
-
-        rust_future_into_py::<_, ()>(py, async move {
-            let mut state = state_arc.lock().take().ok_or(NOT_ENTERED)?;
-            let result = state.pipeline.sync().await;
-            *state_arc.lock() = Some(state);
-            result?;
-            Ok(())
-        })
+    fn sync(&self) -> PyResult<()> {
+        let mut state_guard = self.state.lock();
+        let state = state_guard.as_mut().ok_or(NOT_ENTERED)?;
+        state.pipeline.sync();
+        Ok(())
     }
 
     /// Read and return just the first row (or None).

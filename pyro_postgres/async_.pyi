@@ -189,7 +189,7 @@ class Pipeline:
         async with conn.pipeline() as p:
             p.exec("SELECT $1::int", (1,))
             p.exec("SELECT $1::int", (2,))
-            await p.sync()
+            p.sync()
             result1 = await p.read_first()
             result2 = await p.read_collect()
         ```
@@ -220,7 +220,7 @@ class Pipeline:
         """
         ...
 
-    def sync(self) -> PyroFuture[None]:
+    def sync(self) -> None:
         """
         Send SYNC message to establish transaction boundary.
 
@@ -350,7 +350,7 @@ class Conn:
         async with conn.pipeline() as p:
             p.exec("SELECT $1::int", (1,))
             p.exec("SELECT $1::int", (2,))
-            await p.sync()
+            p.sync()
             result1 = await p.read_first()
             result2 = await p.read_collect()
         ```

@@ -86,7 +86,7 @@ impl AsyncConn {
     /// async with conn.pipeline() as p:
     ///     p.exec("SELECT $1::int", (1,))
     ///     p.exec("SELECT $1::int", (2,))
-    ///     await p.sync()
+    ///     p.sync()
     ///     result1 = await p.read_first()
     ///     result2 = await p.read_collect()
     /// ```

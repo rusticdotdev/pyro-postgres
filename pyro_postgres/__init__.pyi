@@ -186,7 +186,7 @@ class PreparedStatement:
     async with conn.pipeline() as p:
         p.exec(prepared, ("Alice",))
         p.exec(prepared, ("Bob",))
-        await p.sync()
+        p.sync()
         await p.read_drop()
         await p.read_drop()
     ```

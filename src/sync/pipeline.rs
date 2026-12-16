@@ -146,7 +146,7 @@ impl SyncPipeline {
             "Pipeline not entered - use 'with conn.pipeline() as p:'",
         ))?;
 
-        pipeline.sync()?;
+        pipeline.sync();
         Ok(())
     }
 
